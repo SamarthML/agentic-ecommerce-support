@@ -4,6 +4,7 @@ SQLite does not enforce foreign keys unless each connection turns them on.
 Opening every connection through get_connection() makes sure we never forget.
 """
 
+import os
 import sqlite3
 from collections.abc import Iterator
 from contextlib import contextmanager
@@ -11,7 +12,9 @@ from pathlib import Path
 
 # Project root is two folders up from this file: app/db/connection.py -> project root.
 PROJECT_ROOT: Path = Path(__file__).resolve().parents[2]
-DEFAULT_DB_PATH: Path = PROJECT_ROOT / "data" / "store.db"
+# Everything the app writes: databases, search index and log. Docker points this to a volume.
+DATA_DIR: Path = Path(os.environ.get("APP_DATA_DIR") or PROJECT_ROOT / "data")
+DEFAULT_DB_PATH: Path = DATA_DIR / "store.db"
 
 
 def get_connection(db_path: Path = DEFAULT_DB_PATH) -> sqlite3.Connection:

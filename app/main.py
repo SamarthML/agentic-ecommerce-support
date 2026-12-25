@@ -2,8 +2,9 @@
 
     python -m app.main
 
-It listens on 127.0.0.1 only, so other computers cannot reach it. The sign-in is a
-demo: anyone who can open the page can choose any synthetic customer.
+It listens on 127.0.0.1 only, so other computers cannot reach it. Inside Docker it listens
+on 0.0.0.0, and compose.yaml publishes the port on 127.0.0.1 only. The sign-in is a demo:
+anyone who can open the page can choose any synthetic customer.
 """
 
 import logging
@@ -41,7 +42,6 @@ from app.tools.threads import thread_owner
 
 logger = logging.getLogger(__name__)
 
-HOST: str = "127.0.0.1"
 PORT: int = 8000
 STATIC_DIR: Path = PROJECT_ROOT / "app" / "static"
 MAX_BODY_BYTES: int = 32_000  # 2,000 characters fit, even if each is written as \uXXXX\uXXXX
@@ -305,8 +305,8 @@ def main() -> int:
     except (MissingSettingError, IndexNotBuiltError) as error:
         print(f"Error: {error}", file=sys.stderr)
         return 1
-    print(f"Chat: http://{HOST}:{PORT}/   Approvals: http://{HOST}:{PORT}/admin")
-    uvicorn.run(app, host=HOST, port=PORT, log_level="warning")
+    print(f"Chat: http://127.0.0.1:{PORT}/   Approvals: http://127.0.0.1:{PORT}/admin")
+    uvicorn.run(app, host=settings.host, port=PORT, log_level="warning")
     return 0
 
 

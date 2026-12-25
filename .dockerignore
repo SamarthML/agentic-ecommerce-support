@@ -1,0 +1,11 @@
+# Nothing enters the image unless it is listed here. So .env, databases, logs, the search
+# index, .git and .venv stay out, and so does any private file added later.
+*
+!requirements.txt
+!app
+!data/policies
+
+**/.env*
+**/__pycache__
+**/*.db
+**/*.log

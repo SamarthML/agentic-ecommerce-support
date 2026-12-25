@@ -23,9 +23,9 @@ from typing import Literal
 import httpx
 from groq import DefaultHttpxClient
 
-from app.db.connection import PROJECT_ROOT
+from app.db.connection import DATA_DIR
 
-CALL_DB: Path = PROJECT_ROOT / "data" / "groq_calls.db"
+CALL_DB: Path = DATA_DIR / "groq_calls.db"
 WINDOW_SECONDS: float = 60.0
 CALLS_PER_WINDOW: int = 8       # Groq's own limit is 10 a minute
 TOKENS_PER_WINDOW: int = 7000   # Groq's own limit is 8,000 a minute

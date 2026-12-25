@@ -15,6 +15,7 @@ from pydantic import SecretStr
 DEFAULT_ENV_FILE: Path = Path(__file__).resolve().parent.parent / ".env"
 DEFAULT_GROQ_MODEL: str = "openai/gpt-oss-20b"
 DEFAULT_LANGFUSE_BASE_URL: str = "https://cloud.langfuse.com"
+DEFAULT_HOST: str = "127.0.0.1"  # this computer only
 MIN_SECRET_CHARS: int = 32
 
 
@@ -33,6 +34,8 @@ class Settings:
     langfuse_public_key: SecretStr = SecretStr("")
     langfuse_secret_key: SecretStr = SecretStr("")
     langfuse_base_url: str = DEFAULT_LANGFUSE_BASE_URL
+    # Where the website listens. Only the Docker image changes it.
+    host: str = DEFAULT_HOST
 
 
 def load_settings(
@@ -63,6 +66,7 @@ def load_settings(
         langfuse_public_key=SecretStr(read("LANGFUSE_PUBLIC_KEY")),
         langfuse_secret_key=SecretStr(read("LANGFUSE_SECRET_KEY")),
         langfuse_base_url=read("LANGFUSE_BASE_URL") or DEFAULT_LANGFUSE_BASE_URL,
+        host=read("APP_HOST") or DEFAULT_HOST,
     )
 
 

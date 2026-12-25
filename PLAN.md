@@ -3,7 +3,7 @@
 A LangGraph customer-support agent that routes requests, calls order and policy tools, grounds answers in a knowledge base, and hands off to a human when it should.
 
 **Stack:** Python, LangGraph, Groq, ChromaDB, FastAPI, SQLite, Langfuse
-**Status:** Phases 1 to 5 and the chat page are built. The full agent has answered only 3 real messages (one order status, one policy question, one refund), so answer quality is not measured yet; that is Phase 6. All data is synthetic, and the README must say so.
+**Status:** Phases 1 to 5 and the chat page are built. The full agent has answered only 3 real messages (one order status, one policy question, one refund), so answer quality is not measured yet. The evaluation for Phase 6 is ready, but it has not run with real Groq. All data is synthetic, and the README must say so.
 
 ## 1. Scope
 
@@ -80,8 +80,10 @@ agentic-ecommerce-support/
     db/              schema.sql, seed.py
     rag/             ingest.py, retrieve.py
   data/policies/     returns.md, shipping.md, warranty.md, products.md
-  evals/             cases.jsonl, run_evals.py, intent_classification.py
+  evals/             cases.jsonl, run_evals.py, intent_classification.py, retrieval_cutoff.py
   tests/
+  .github/workflows/ tests.yml
+  Dockerfile, .dockerignore, compose.yaml
   .env.example
   README.md
 ```
@@ -132,14 +134,19 @@ Finish and commit each phase before starting the next. Each one ends with someth
 - [x] **Done when:** one refund conversation is visible end to end in Langfuse. Checked by reading the traces back through Langfuse's API.
 
 ### Phase 6: Evaluation
-- [ ] 48 test cases: 8 per intent, including prompt-injection attempts and other customers' order IDs
+- [x] 48 test cases: 8 per intent, including prompt-injection attempts and other customers' order IDs. Frozen before the first real run.
+- [x] Runner with grading in code, tested with a fake model: `python -m evals.run_evals run`
 - [ ] Measure intent accuracy, correct tool used, correct source retrieved, correct handoff, latency
 - [ ] Save results and fix the worst failure group
 - [ ] **Done when:** the README shows real measured numbers and known limitations
 
 ### Phase 7: Publish
 - [x] Simple chat page, and a separate approvals page (runs on this computer only)
-- [ ] Dockerfile, README with diagram, short demo recording
+- [x] README with diagram. Evaluation results are marked "pending".
+- [ ] Add the three screenshots in `docs/images/`
+- [x] Dockerfile, compose file and GitHub Actions workflow
+- [ ] Build and run the Docker image (the Docker engine was not running when it was written), and see the workflow pass on GitHub
+- [ ] Short demo recording
 - [ ] Check that no API keys are in git history, then push
 - [ ] Update the portfolio card: status, repo link, measured results only
 
@@ -148,7 +155,7 @@ Finish and commit each phase before starting the next. Each one ends with someth
 - [x] Groq API key (put in `.env`, never in chat or git)
 - [x] Langfuse account and keys
 - [x] Python 3.11+ and Git installed
-- [ ] Empty GitHub repo: `agentic-ecommerce-support`
+- [x] GitHub repo: `agentic-ecommerce-support`
 
 ## 6. First prompt for Claude Code
 

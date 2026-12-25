@@ -15,12 +15,12 @@ from langgraph.checkpoint.sqlite import SqliteSaver
 from langgraph.graph import END, START, StateGraph
 from langgraph.graph.state import CompiledStateGraph
 
-from app.db.connection import PROJECT_ROOT
+from app.db.connection import DATA_DIR
 from app.graph import nodes
 from app.graph.state import AgentContext, AgentState
 from app.tracing import traced_node
 
-DEFAULT_CHECKPOINT_PATH: Path = PROJECT_ROOT / "data" / "checkpoints.db"
+DEFAULT_CHECKPOINT_PATH: Path = DATA_DIR / "checkpoints.db"
 
 NODE_FOR_INTENT: dict[str, str] = {
     "order_status": "order_status",

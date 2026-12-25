@@ -65,6 +65,11 @@ def test_website_and_langfuse_settings(no_file: Path) -> None:
     assert load_settings(no_file, {"GROQ_API_KEY": FAKE_KEY}).langfuse_base_url == DEFAULT_LANGFUSE_BASE_URL
 
 
+def test_website_listens_on_this_computer_only_by_default(no_file: Path) -> None:
+    assert load_settings(no_file, {"GROQ_API_KEY": FAKE_KEY}).host == "127.0.0.1"
+    assert load_settings(no_file, {"GROQ_API_KEY": FAKE_KEY, "APP_HOST": "0.0.0.0"}).host == "0.0.0.0"
+
+
 def test_env_example_names_every_setting() -> None:
     example = (Path(__file__).parent.parent / ".env.example").read_text("utf-8")
     source = (Path(__file__).parent.parent / "app" / "config.py").read_text("utf-8")

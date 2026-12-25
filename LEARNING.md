@@ -732,3 +732,36 @@ Check failures, reported and not fixed:
 1. **How do you know the expected results are possible?** A fake model that always answers correctly passes all 48 cases, so the graph can reach each of them.
 2. **Why are API errors not wrong answers?** The model never answered. Counting them would mix the free plan's limits with the agent's quality. They are tried again and reported on their own line.
 3. **How do you stop yourself from tuning to the test?** The cases were frozen before the first real run. If I fix a failure, I need new cases to prove it.
+
+---
+
+## Phase 7: README, Docker and CI
+
+### What we built
+- `README.md`: evaluation results are marked "pending" until the real run.
+- `Dockerfile`, `.dockerignore`, `compose.yaml`, and `.github/workflows/tests.yml`.
+- Two settings: `APP_HOST` (default `127.0.0.1`) and `APP_DATA_DIR` (default `data/`).
+
+### Key concepts
+- **127.0.0.1 vs 0.0.0.0:** 127.0.0.1 accepts connections only from the same machine. A container counts as its own machine, so the app inside must listen on 0.0.0.0 (every address) or the published port reaches nothing.
+- **Publishing on `127.0.0.1:8000:8000`:** only this computer can open the port. Plain `8000:8000` would open it to the whole network.
+- **Volume:** storage that outlives the container. It keeps the databases, so refunds and the call counter survive an update.
+- **Build time vs run time:** the embedding model is downloaded while building. Secrets are given only when the container starts, so they are never inside the image.
+
+### Design decisions
+- **`.dockerignore` excludes everything and lists what may enter.** A private file added later stays out without a new rule.
+- **`APP_DATA_DIR` keeps written files apart from the policy documents.** A volume on `data/` would hide new versions of the policies.
+- **The container does not run as root,** so a bug in the app can do less damage.
+- **The policy index is updated on every start,** so it always matches the documents in the image.
+- **CI has no secrets and only read access.** It skips the tests that need Groq or the embedding model.
+
+### Known limitations
+- **Docker is untested:** the Docker engine was not running here. The files are checked only by text tests and by running the same start commands outside Docker.
+- **The CI workflow has not run on GitHub yet.** Its test command was run on Windows, in a clean copy without `.env` and without network access. GitHub uses Linux.
+- The container has its own call counter. Together with the app outside Docker, it could pass 95 calls a day. Groq's own limit would then refuse, and the app handles that.
+- `requirements.txt` also installs pytest in the image.
+
+### Interview questions
+1. **Why does the app listen on 0.0.0.0 in Docker, and is that safe?** Otherwise the published port cannot reach it. It stays private because compose publishes the port only on the host's 127.0.0.1.
+2. **How do you keep secrets out of a Docker image?** `.dockerignore` lets in only listed files, the Dockerfile has no secret values, and compose passes `.env` when the container starts.
+3. **How can CI test an LLM app without a key?** The LLM's HTTP layer is replaced by a fake, so the real SDK, graph and databases still run.

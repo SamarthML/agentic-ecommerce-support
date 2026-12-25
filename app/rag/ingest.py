@@ -18,9 +18,10 @@ from chromadb.config import Settings
 from chromadb.utils.embedding_functions import ONNXMiniLM_L6_V2
 from tokenizers import Tokenizer
 
+from app.db.connection import DATA_DIR
 from app.rag.chunking import DEFAULT_POLICIES_DIR, Chunk, load_chunks
 
-DEFAULT_CHROMA_DIR: Path = Path(__file__).resolve().parents[2] / "data" / "chroma"
+DEFAULT_CHROMA_DIR: Path = DATA_DIR / "chroma"
 COLLECTION_NAME: str = "policies"
 DISTANCE_SPACE: str = "cosine"
 
