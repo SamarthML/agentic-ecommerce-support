@@ -8,3 +8,11 @@ chromadb==1.5.9
 # With tokenizers 1.0.1 every embedding call fails with AttributeError.
 # 0.23.3 is the last 0.x release; tested working with chromadb 1.5.9.
 tokenizers==0.23.3
+
+# LLM: Groq's official client, and validation of its output.
+# pydantic is also a dependency of groq and chromadb; pinned because we import it directly.
+groq==1.7.0
+pydantic==2.14.4
+
+# Reads .env into settings.
+python-dotenv==1.2.4

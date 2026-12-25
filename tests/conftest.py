@@ -1,4 +1,4 @@
-"""Shared test helpers: a fake embedding function and the real_model marker."""
+"""Shared test helpers: a fake embedding function, and the real_model and groq markers."""
 
 import re
 import zlib
@@ -10,11 +10,25 @@ from chromadb import Documents, EmbeddingFunction, Embeddings
 FAKE_DIMENSIONS: int = 64
 
 
+def pytest_addoption(parser: pytest.Parser) -> None:
+    parser.addoption("--run-groq", action="store_true", help="also run tests that call the real Groq API")
+
+
 def pytest_configure(config: pytest.Config) -> None:
     config.addinivalue_line(
         "markers",
         "real_model: uses the real all-MiniLM-L6-v2 model (skip with -m \"not real_model\")",
     )
+    config.addinivalue_line("markers", "groq: calls the real Groq API (needs --run-groq)")
+
+
+def pytest_collection_modifyitems(config: pytest.Config, items: list[pytest.Item]) -> None:
+    """Skip groq tests unless --run-groq is given, whatever -m expression is used."""
+    if config.getoption("--run-groq"):
+        return
+    for item in items:
+        if item.get_closest_marker("groq"):
+            item.add_marker(pytest.mark.skip(reason="needs --run-groq"))
 
 
 class FakeEmbedding(EmbeddingFunction[Documents]):

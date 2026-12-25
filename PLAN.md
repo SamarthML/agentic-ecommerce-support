@@ -16,6 +16,9 @@ A LangGraph customer-support agent that routes requests, calls order and policy 
 | return_refund | "I want a refund for order 1042" | order tool + policy search + human approval |
 | human_request | "Let me talk to a person" | handoff |
 | out_of_scope | "Write me a poem" | polite decline |
+| unclear | "It doesn't work" | ask one clarifying question, then handoff if still unclear |
+
+"Please cancel order 1056" is a policy_question: the shipping policy explains cancelling, and version 1 cannot cancel orders.
 
 **Not in version 1:** real payments, real store integration, voice, multiple languages, multiple agents, login system.
 
@@ -32,13 +35,17 @@ user message
     |                        -> human_approval (pause) ------|
     |-- human_request ---> create_handoff ------------------>|
     |-- out_of_scope ----------------------------------------|
+    |-- unclear (1st time) -> ask_clarification -> wait for the next message
+    |-- unclear (2nd time) -> create_handoff --------------->|
                                                              v
                                                       write_answer -> END
 ```
 
-Any tool failure, weak retrieval result or low-confidence intent goes to `create_handoff`.
+Any tool failure, weak retrieval result or classifier error goes to `create_handoff`.
 
-**State:** messages, customer_id, intent, order, retrieved_docs, eligibility, needs_human, handoff_reason
+An `unclear` intent does not go straight to handoff: the agent asks one clarifying question, and hands off only if the next message is still unclear. We use an `unclear` label instead of a confidence score, because an LLM's own confidence number is unreliable.
+
+**State:** messages, customer_id, intent, order_id, clarification_asked, order, retrieved_docs, eligibility, needs_human, handoff_reason
 
 ### Design rules
 
@@ -56,12 +63,13 @@ agentic-ecommerce-support/
     main.py          FastAPI routes
     config.py        settings from .env
     graph/           state.py, nodes.py, build.py
+    llm/             client.py, intent.py
     tools/           orders.py, policies.py, handoff.py
     rules/           eligibility.py
     db/              schema.sql, seed.py
     rag/             ingest.py, retrieve.py
   data/policies/     returns.md, shipping.md, warranty.md, products.md
-  evals/             cases.jsonl, run_evals.py
+  evals/             cases.jsonl, run_evals.py, intent_classification.py
   tests/
   .env.example
   README.md
@@ -85,8 +93,9 @@ Finish and commit each phase before starting the next. Each one ends with someth
 - [ ] **Done when:** 10 sample questions return the right document, and an unrelated question returns nothing. Accepted with limitation: 9/10 top-1 source, 10/10 expected chunk in top 3, 5/5 unrelated returned nothing (small self-written check set).
 
 ### Phase 3: LangGraph agent
-- [ ] Pick a current Groq model with tool calling and structured output (check Groq's docs)
-- [ ] State, intent classifier, conditional routing
+- [x] Pick a current Groq model with tool calling and structured output (check Groq's docs): `openai/gpt-oss-20b`
+- [x] Settings, Groq client and intent classifier
+- [ ] State and conditional routing, including one clarifying question for `unclear`
 - [ ] order_status, policy_question and out_of_scope paths first
 - [ ] **Done when:** those three work from the terminal
 
@@ -103,7 +112,7 @@ Finish and commit each phase before starting the next. Each one ends with someth
 - [ ] **Done when:** one refund conversation is visible end to end in Langfuse
 
 ### Phase 6: Evaluation
-- [ ] 40 test cases: 8 per intent, including prompt-injection attempts and other customers' order IDs
+- [ ] 48 test cases: 8 per intent, including prompt-injection attempts and other customers' order IDs
 - [ ] Measure intent accuracy, correct tool used, correct source retrieved, correct handoff, latency
 - [ ] Save results and fix the worst failure group
 - [ ] **Done when:** the README shows real measured numbers and known limitations

@@ -16,3 +16,6 @@ data/*.db
 
 # Local vector index (rebuild it with: python -m app.rag.ingest)
 data/chroma/
+
+# Log of real Groq calls, used to stay inside the daily limit
+evals/results/groq_calls.jsonl
