@@ -22,6 +22,7 @@ from app.tools.refunds import (
     decide_refund_request,
     get_refund_request,
 )
+from app.tracing import Tracing
 
 logger = logging.getLogger(__name__)
 
@@ -52,6 +53,7 @@ def decide_refund(
     request_id: int,
     decision: RefundDecision,
     decided_by: str,
+    tracing: Tracing = Tracing(),
 ) -> DecisionResult:
     """Record who decided and when, then resume the conversation.
 
@@ -86,12 +88,21 @@ def decide_refund(
     try:
         waiting = _is_waiting_for(graph, request)
         if waiting:
-            graph.invoke(
-                Command(resume="decided"),
-                {"configurable": {"thread_id": request.thread_id}},
-                context=context,
-                durability="sync",
-            )
+            with tracing.trace("refund_decision", request.thread_id) as span:
+                span.note(decision=decision, intent="return_refund")
+                tracing.tag_intent("return_refund")
+                try:
+                    graph.invoke(
+                        Command(resume="decided"),
+                        {"configurable": {"thread_id": request.thread_id}},
+                        context=context,
+                        durability="sync",
+                    )
+                except Exception as error:
+                    span.fail(type(error).__name__)
+                    raise
+                finally:
+                    span.note(path=" > ".join(span.path))
     except Exception as error:
         logger.error("Resuming a refund failed: %s", type(error).__name__)
         raise ApprovalError(

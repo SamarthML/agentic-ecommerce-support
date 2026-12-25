@@ -7,6 +7,7 @@ from groq import Groq
 from pydantic import BaseModel, ValidationError
 
 from app.llm.call_budget import CallRefusedError
+from app.tracing import current_span, step
 
 OUTPUT_ATTEMPTS: int = 2  # the first try, plus one retry for invalid output
 
@@ -45,6 +46,8 @@ def _ask_once(client: Groq, reply_type: type[Reply], request: dict[str, Any]) ->
             raise _InvalidOutputError("Groq rejected the model's JSON") from error
         raise
 
+    if response.usage:
+        current_span().tokens(response.usage.prompt_tokens, response.usage.completion_tokens)
     if not response.choices:
         raise _InvalidOutputError("the reply has no choices")
     choice = response.choices[0]
@@ -92,7 +95,8 @@ def ask_structured(
     problem = ""
     for _ in range(OUTPUT_ATTEMPTS):
         try:
-            return _ask_once(client, reply_type, request)
+            with step("groq", "generation", model=model):
+                return _ask_once(client, reply_type, request)
         except _InvalidOutputError as error:
             problem = str(error)
         except groq.RateLimitError as error:

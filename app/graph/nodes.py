@@ -30,6 +30,7 @@ from app.tools.refunds import (
     get_active_refund,
     get_customer_refund,
 )
+from app.tracing import current_span
 
 logger = logging.getLogger(__name__)
 
@@ -55,6 +56,7 @@ def handoff_on_error(node: Node) -> Node:
             return node(state, runtime)
         except Exception as error:
             logger.error("Node %s failed: %s", node.__name__, type(error).__name__)
+            current_span().fail(type(error).__name__)
             return {"handoff_reason": "tool_error"}
 
     return safe_node
@@ -127,6 +129,7 @@ def classify(state: AgentState, runtime: Runtime[AgentContext]) -> Update:
         result = runtime.context.classify(message)
     except IntentClassifierError as error:
         logger.error("Classifier failed: %s", error.reason)
+        current_span().fail(error.reason)
         if error.reason in TRY_AGAIN_LATER_REASONS:
             return say(replies.TRY_AGAIN_LATER, replies.TRY_LATER)
         return {"handoff_reason": "classifier_error"}
@@ -175,6 +178,7 @@ def answer_policy(state: AgentState, runtime: Runtime[AgentContext]) -> Update:
     try:
         answer = runtime.context.answer_policy(state["user_message"], results)
     except GroqCallError as error:
+        current_span().fail(error.reason)
         if error.reason in TRY_AGAIN_LATER_REASONS:
             return say(replies.TRY_AGAIN_LATER, replies.TRY_LATER)
         raise
@@ -285,5 +289,6 @@ def create_handoff(state: AgentState, runtime: Runtime[AgentContext]) -> Update:
             )
     except Exception as error:
         logger.error("Saving a handoff failed: %s", type(error).__name__)
+        current_span().fail(type(error).__name__)
         return say(replies.HANDOFF_FAILED) | finished
     return say(replies.handoff_reply(reason), replies.NEEDS_PERSON) | finished

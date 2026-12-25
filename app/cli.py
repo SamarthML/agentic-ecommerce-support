@@ -95,9 +95,13 @@ def start_chat(
     tools = make_tools()
     with open_checkpointer(checkpoint_path) as saver:
         chat = SupportChat(
-            build_graph(saver), db_path, tools.classify, tools.search, tools.answer_policy
+            build_graph(saver), db_path, tools.classify, tools.search, tools.answer_policy,
+            tracing=tools.tracing,
         )
-        run_chat(chat, customer_id, thread_id or uuid.uuid4().hex, read)
+        try:
+            run_chat(chat, customer_id, thread_id or uuid.uuid4().hex, read)
+        finally:
+            tools.tracing.close()
 
 
 def show_refunds(db_path: Path) -> None:

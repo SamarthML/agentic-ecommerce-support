@@ -19,6 +19,7 @@ from typing import Annotated, Any, Literal
 
 import uvicorn
 from fastapi import Cookie, Depends, FastAPI, Header, HTTPException, Request, Response
+from fastapi.concurrency import run_in_threadpool
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import FileResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
@@ -124,9 +125,11 @@ def create_app(
     async def lifespan(app: FastAPI) -> AsyncIterator[None]:
         with open_checkpointer(checkpoint_path) as saver:
             app.state.chat = SupportChat(
-                build_graph(saver), db_path, tools.classify, tools.search, tools.answer_policy
+                build_graph(saver), db_path, tools.classify, tools.search, tools.answer_policy,
+                tracing=tools.tracing,
             )
             yield
+        await run_in_threadpool(tools.tracing.close)
 
     app = FastAPI(lifespan=lifespan, docs_url=None, redoc_url=None, openapi_url=None)
     # Stops other websites from reaching this server through a domain that points to 127.0.0.1.
@@ -255,7 +258,8 @@ def create_app(
         try:
             with busy.use(thread_id):
                 result = decide_refund(
-                    app.state.chat.graph, db_path, body.request_id, body.decision, body.decided_by
+                    app.state.chat.graph, db_path, body.request_id, body.decision, body.decided_by,
+                    tools.tracing,
                 )
         except ApprovalError as error:  # its text is written for staff
             raise HTTPException(409, str(error)) from error

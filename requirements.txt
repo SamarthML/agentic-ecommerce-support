@@ -28,3 +28,6 @@ itsdangerous==2.2.0
 
 # HTTP client under the groq SDK. Pinned because app/llm/call_budget.py uses its hooks.
 httpx==0.29.0
+
+# Tracing: one trace per message. The app also works without Langfuse keys.
+langfuse==5.3.0

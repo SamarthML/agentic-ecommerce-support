@@ -18,6 +18,7 @@ from langgraph.graph.state import CompiledStateGraph
 from app.db.connection import PROJECT_ROOT
 from app.graph import nodes
 from app.graph.state import AgentContext, AgentState
+from app.tracing import traced_node
 
 DEFAULT_CHECKPOINT_PATH: Path = PROJECT_ROOT / "data" / "checkpoints.db"
 
@@ -57,17 +58,17 @@ def handoff_or_end(state: AgentState) -> str:
 
 def build_graph(checkpointer: BaseCheckpointSaver) -> CompiledStateGraph:
     graph = StateGraph(AgentState, context_schema=AgentContext)
-    graph.add_node("begin_turn", nodes.begin_turn)
-    graph.add_node("classify", nodes.classify)
-    graph.add_node("order_status", nodes.order_status)
-    graph.add_node("retrieve_policy", nodes.retrieve_policy)
-    graph.add_node("answer_policy", nodes.answer_policy)
-    graph.add_node("check_refund", nodes.check_refund)
-    graph.add_node("save_refund_request", nodes.save_refund_request)
-    graph.add_node("wait_for_approval", nodes.wait_for_approval)
-    graph.add_node("ask_clarification", nodes.ask_clarification)
-    graph.add_node("out_of_scope", nodes.out_of_scope)
-    graph.add_node("create_handoff", nodes.create_handoff)
+    graph.add_node("begin_turn", traced_node("begin_turn", nodes.begin_turn))
+    graph.add_node("classify", traced_node("classify", nodes.classify))
+    graph.add_node("order_status", traced_node("order_status", nodes.order_status))
+    graph.add_node("retrieve_policy", traced_node("retrieve_policy", nodes.retrieve_policy))
+    graph.add_node("answer_policy", traced_node("answer_policy", nodes.answer_policy))
+    graph.add_node("check_refund", traced_node("check_refund", nodes.check_refund))
+    graph.add_node("save_refund_request", traced_node("save_refund_request", nodes.save_refund_request))
+    graph.add_node("wait_for_approval", traced_node("wait_for_approval", nodes.wait_for_approval))
+    graph.add_node("ask_clarification", traced_node("ask_clarification", nodes.ask_clarification))
+    graph.add_node("out_of_scope", traced_node("out_of_scope", nodes.out_of_scope))
+    graph.add_node("create_handoff", traced_node("create_handoff", nodes.create_handoff))
 
     graph.add_edge(START, "begin_turn")
     graph.add_edge("begin_turn", "classify")

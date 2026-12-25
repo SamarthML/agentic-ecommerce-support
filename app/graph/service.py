@@ -18,6 +18,7 @@ from app.llm.intent import MAX_MESSAGE_CHARS, IntentResult
 from app.llm.policy_answer import PolicyAnswer
 from app.rag.retrieve import PolicyResult
 from app.tools.threads import ThreadAccessError, claim_thread, thread_owner
+from app.tracing import Span, Tracing
 
 logger = logging.getLogger(__name__)
 
@@ -43,6 +44,7 @@ class SupportChat:
     search: Callable[[str], list[PolicyResult]]
     answer_policy: Callable[[str, list[PolicyResult]], PolicyAnswer]
     today: Callable[[], date] = date.today
+    tracing: Tracing = Tracing()
 
     def _snapshot(self, thread_id: str) -> StateSnapshot:
         return self.graph.get_state({"configurable": {"thread_id": thread_id}})
@@ -80,6 +82,29 @@ class SupportChat:
         if len(text) > MAX_MESSAGE_CHARS:
             return ChatReply(MESSAGE_TOO_LONG)
 
+        try:
+            self._claim(customer_id, thread_id)  # before the trace: a refused request is not traced
+        except ThreadAccessError:
+            raise
+        except Exception as error:
+            logger.error("Claiming a chat failed: %s", type(error).__name__)
+            return ChatReply(replies.SOMETHING_WENT_WRONG)
+        with self.tracing.trace("chat_message", thread_id) as span:
+            try:
+                return self._run(customer_id, thread_id, text, span)
+            except Exception as error:
+                logger.error("Graph run failed: %s", type(error).__name__)
+                span.fail(type(error).__name__)
+                return ChatReply(replies.SOMETHING_WENT_WRONG)
+
+    def _run(self, customer_id: int, thread_id: str, text: str, span: Span) -> ChatReply:
+        snapshot = self._snapshot(thread_id)
+        if snapshot.interrupts:
+            # Invoking the graph now would drop the pause, so it is not called at all.
+            span.note(path="refund_waiting")
+            message = replies.refund_waiting(snapshot.interrupts[0].value)
+            return ChatReply(message, replies.WAITING_FOR_APPROVAL)
+
         context = AgentContext(
             customer_id=customer_id,
             thread_id=thread_id,
@@ -90,12 +115,6 @@ class SupportChat:
             answer_policy=self.answer_policy,
         )
         try:
-            self._claim(customer_id, thread_id)
-            snapshot = self._snapshot(thread_id)
-            if snapshot.interrupts:
-                # Invoking the graph now would drop the pause, so it is not called at all.
-                text = replies.refund_waiting(snapshot.interrupts[0].value)
-                return ChatReply(text, replies.WAITING_FOR_APPROVAL)
             with time_limit(MAX_SECONDS_PER_MESSAGE):
                 result = self.graph.invoke(
                     {"user_message": text, "messages": [{"role": "user", "content": text}]},
@@ -103,12 +122,13 @@ class SupportChat:
                     context=context,
                     durability="sync",  # save each step before the next one starts
                 )
-        except ThreadAccessError:
-            raise
-        except Exception as error:
-            logger.error("Graph run failed: %s", type(error).__name__)
-            return ChatReply(replies.SOMETHING_WENT_WRONG)
+        finally:
+            span.note(path=" > ".join(span.path))
+        intent = result.get("intent") or "unknown"
+        span.note(intent=intent, handoff_reason=result.get("handoff_reason"))
+        self.tracing.tag_intent(intent)
         if not result.get("reply"):
             return ChatReply(replies.SOMETHING_WENT_WRONG)
         last = result["messages"][-1]
+        span.note(reply_status=last["status"])
         return ChatReply(last["content"], last["status"], last["sources"])
