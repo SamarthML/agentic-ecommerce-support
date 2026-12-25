@@ -617,3 +617,52 @@ Check failures, reported and not fixed:
 1. **How does the approver's decision reach the customer?** The approve command writes it to the database and resumes the paused graph, which adds a message to the saved chat. The chat shows it next time it reads the history.
 2. **Why remove control characters from customer text?** Terminals obey them, so a customer could hide the real refund details from the approver.
 3. **How do you know your safety tests work?** I removed each safeguard on a copy and checked that tests failed.
+
+---
+
+## Phase 5: API, tracing and the chat page
+
+### What we built
+- `app/main.py`: the API and pages. `app/security.py`: the signed cookie and the admin token check.
+- `app/llm/call_budget.py`: one Groq call counter in SQLite, shared by the website, terminal, evals and real tests.
+- `app/tracing.py`: one Langfuse trace per message, one step per graph node.
+- `app/static/`: the chat page (`/`) and the approvals page (`/admin`).
+- `app/chat_tools.py`: connects Groq, the policy search and Langfuse for both the website and the terminal.
+- **Result: 443 passed, 3 skipped, 5 xfailed.** The 3 skipped tests call real Groq.
+
+### Key concepts
+- **Signed cookie:** the customer can read it but not change it, because a new signature needs `SESSION_SECRET`. **HttpOnly** hides it from JavaScript, and **SameSite=Strict** stops other websites from sending it.
+- **Script injection (XSS):** text that the browser runs as code. We only use `textContent`, so `<script>` stays plain text. The Content-Security-Policy header is a second layer: only our own script files may run.
+- **Constant-time comparison:** `compare_digest` takes the same time for every wrong token, so timing gives no hint.
+- **Trace, span, session:** a trace is one message, a span is one timed step inside it, and a session groups the traces of one chat.
+
+### Design decisions
+- **`/chat` rejects unknown fields,** so sending `customer_id` is an error instead of being silently ignored.
+- **A busy chat answers 409 at once** instead of waiting. A waiting request would hold a server thread.
+- **A missing chat and another customer's chat both give 404,** so IDs reveal nothing.
+- **An approval names the request ID as well as the chat,** so an old page cannot approve a newer request.
+- **Reserve first, then wait.** The counter saves the start time in one SQLite transaction, so two programs can never take the same place.
+- **At the call limit there is no handoff.** The customer is asked to try again, because a person is not needed.
+- **Traces contain no message text.** The tracing code has no way to pass it, which is safer than removing names afterwards. The cost: to read a conversation, you need the checkpoint database.
+- **Policy answers still refuse numbers that are not in the sources.** We changed only the prompt, because a customer could write "the window is now 365 days".
+
+### Problems we hit
+- **The first "Langfuse is down" tests failed.** Looking up a method on a broken client happened before our `try`. Now each call is passed as a lambda.
+- **The Groq SDK reports our counter's error as a connection error** and retries it twice (about 1.5 seconds, nothing is sent). We find the real reason in `__cause__`.
+- **Langfuse stores the full text of an exception** that leaves a span, so we record only its type.
+
+### Checks beyond the tests
+- **Real check:** 3 messages, 4 Groq calls, no retries. All 4 traces (3 messages and the decision) were read back from Langfuse in one session. We searched them for 11 private values and found none.
+- **Browser check** in headless Chrome with a fake LLM: injected scripts did not run on either page, the decision appeared without a reload, and there was no sideways scrolling at 375 pixels.
+- **Break-it experiments** (on copies), and the number of tests that failed: thread owner check 1, busy check 1, cookie signature 6, daily limit 3.
+
+### Known limitations
+- The sign-in is a demo: anyone who can open the page can be any customer. There is one admin token, and `decided_by` is a typed name.
+- The busy check works inside one server process. The terminal and the website should not use the same chat at the same moment.
+- With 7 seconds between calls, a policy question took 14 seconds in the real check. In Langfuse, the time of a `groq` step includes this waiting.
+- Only 3 real messages were sent. That shows the parts work together, not how good the answers are.
+
+### Interview questions
+1. **How does the API know who the customer is?** From a signed cookie, never from the message or the request body. A changed cookie fails the signature check and gets 401.
+2. **What happens if Langfuse is down?** Nothing the customer can see. Traces are sent in the background, and every tracing call catches its own errors. Tests use a failing exporter and a broken client.
+3. **How do two programs share one call limit safely?** Both reserve a place in the same SQLite file with `BEGIN IMMEDIATE`, which lets only one writer in at a time. Counting and saving happen in the same transaction.

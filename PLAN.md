@@ -3,7 +3,7 @@
 A LangGraph customer-support agent that routes requests, calls order and policy tools, grounds answers in a knowledge base, and hands off to a human when it should.
 
 **Stack:** Python, LangGraph, Groq, ChromaDB, FastAPI, SQLite, Langfuse
-**Status:** Phases 1 to 4 are built. The full agent has been tested only with a fake LLM; it still needs a test with real Groq (see Phase 3). All data is synthetic, and the README must say so.
+**Status:** Phases 1 to 5 and the chat page are built. The full agent has answered only 3 real messages (one order status, one policy question, one refund), so answer quality is not measured yet; that is Phase 6. All data is synthetic, and the README must say so.
 
 ## 1. Scope
 
@@ -25,7 +25,9 @@ A LangGraph customer-support agent that routes requests, calls order and policy 
 ## 2. Architecture
 
 ```
-user message -> SupportChat.send (checks the chat's owner; answers "under review" if a refund is waiting)
+chat page -> app/main.py (signed cookie gives customer_id) or terminal -> app/cli.py
+    |
+user message -> SupportChat.answer (checks the chat's owner; answers "under review" if a refund is waiting)
     |
  begin_turn (clears old order data) -> classify
     |-- order_status ----> order_status ---------------------------> END
@@ -36,10 +38,13 @@ user message -> SupportChat.send (checks the chat's owner; answers "under review
     |-- unclear (1st time) -> ask_clarification -------------------> END
     |-- unclear (2nd time) or human_request -> create_handoff -----> END
 
+Every Groq call first reserves a place in the shared counter (app/llm/call_budget.py).
+Every message is one Langfuse trace (app/tracing.py).
+
 app/approvals.py: decide_refund() records the decision, then resumes wait_for_approval
 ```
 
-Any tool failure, weak retrieval result or classifier error goes to `create_handoff`.
+Any tool failure, weak retrieval result or classifier error goes to `create_handoff`. The exception is a call limit (ours or Groq's): the customer is asked to try again later, and no handoff is saved.
 
 An `unclear` intent does not go straight to handoff: the agent asks one clarifying question, and hands off only if the next message is still unclear. We use an `unclear` label instead of a confidence score, because an LLM's own confidence number is unreliable.
 
@@ -60,12 +65,16 @@ An `unclear` intent does not go straight to handoff: the agent asks one clarifyi
 ```
 agentic-ecommerce-support/
   app/
-    main.py          FastAPI routes (Phase 5)
+    main.py          the website: FastAPI routes and pages
     cli.py           terminal chat and refund approval
+    chat_tools.py    connects both to Groq, the policy index and Langfuse
+    security.py      signed session cookie and admin token check
+    tracing.py       Langfuse traces, without message text
+    static/          chat page, approvals page, shared JavaScript, CSS
     approvals.py     the only code that approves or rejects refunds
     config.py        settings from .env
     graph/           state.py, nodes.py, build.py, replies.py, service.py
-    llm/             client.py, structured.py, intent.py, policy_answer.py
+    llm/             client.py, call_budget.py, structured.py, intent.py, policy_answer.py
     tools/           orders.py, refunds.py, handoff.py, threads.py
     rules/           eligibility.py
     db/              schema.sql, seed.py
@@ -100,11 +109,12 @@ Finish and commit each phase before starting the next. Each one ends with someth
 - [x] State and conditional routing, including one clarifying question for `unclear`
 - [x] order_status, policy_question and out_of_scope paths (tested with fakes)
 - [x] Terminal chat: `python -m app.cli chat --customer 1`
-- [ ] **Done when:** those three work from the terminal. **Still needs a real Groq test:**
-  - [ ] each of the three paths from the terminal with the real classifier
-  - [ ] policy answers: quality, and how often a correct answer is refused by the checks
-  - [ ] real token counts of policy calls (the 900 limit is checked with an estimate only)
-  - [ ] whether 250 reply tokens are enough for a policy answer with hidden reasoning
+- [ ] **Done when:** those three work from the terminal. **Tested with real Groq so far (through the website, one message each):**
+  - [x] order_status and policy_question
+  - [ ] out_of_scope with the full agent, and any path from the terminal itself
+  - [ ] policy answers: quality, and how often a correct answer is refused by the checks (1 answer seen, correct)
+  - [ ] real token counts of policy calls (1 call seen: 488 prompt + 82 reply = 570, limit 900)
+  - [ ] whether 250 reply tokens are always enough (1 call seen: 82 used)
 
 ### Phase 4: Refund flow and human handoff
 - [x] return_refund path with eligibility check
@@ -114,10 +124,12 @@ Finish and commit each phase before starting the next. Each one ends with someth
 - [x] **Done when:** a refund pauses, survives an app restart, and resumes correctly. Checked in separate processes, with a fake classifier.
 
 ### Phase 5: API and tracing
-- [ ] `POST /chat`, `GET /approvals`, `POST /approvals/{thread_id}`, `GET /health`
-- [ ] Langfuse tracing on every run, tagged with intent and thread ID
-- [ ] Timeouts, and handling for Groq rate limits
-- [ ] **Done when:** one refund conversation is visible end to end in Langfuse
+- [x] `POST /chat`, `GET /approvals`, `POST /approvals/{thread_id}`, `GET /health`, and a demo sign-in
+- [x] Signed session cookie, admin token, one request at a time per chat
+- [x] Langfuse tracing on every message, tagged with intent and grouped by thread ID. Refund decisions made in the terminal are not traced.
+- [x] One Groq call counter for the website, terminal and evals: at most 95 in 24 hours, 7 seconds apart
+- [x] Handling for rate limits, and no Groq call starts later than 45 seconds after a message. This is not a full time limit: a slow last call can still finish after it.
+- [x] **Done when:** one refund conversation is visible end to end in Langfuse. Checked by reading the traces back through Langfuse's API.
 
 ### Phase 6: Evaluation
 - [ ] 48 test cases: 8 per intent, including prompt-injection attempts and other customers' order IDs
@@ -126,16 +138,16 @@ Finish and commit each phase before starting the next. Each one ends with someth
 - [ ] **Done when:** the README shows real measured numbers and known limitations
 
 ### Phase 7: Publish
-- [ ] Simple chat page with an approval panel
+- [x] Simple chat page, and a separate approvals page (runs on this computer only)
 - [ ] Dockerfile, README with diagram, short demo recording
 - [ ] Check that no API keys are in git history, then push
 - [ ] Update the portfolio card: status, repo link, measured results only
 
 ## 5. Before starting
 
-- [ ] Groq API key (put in `.env`, never in chat or git)
-- [ ] Langfuse account and keys
-- [ ] Python 3.11+ and Git installed
+- [x] Groq API key (put in `.env`, never in chat or git)
+- [x] Langfuse account and keys
+- [x] Python 3.11+ and Git installed
 - [ ] Empty GitHub repo: `agentic-ecommerce-support`
 
 ## 6. First prompt for Claude Code

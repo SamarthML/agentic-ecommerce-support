@@ -1,10 +1,16 @@
 """Settings tests. They never read the real .env: every test passes its own values."""
 
+import re
 from pathlib import Path
 
 import pytest
 
-from app.config import DEFAULT_GROQ_MODEL, MissingSettingError, load_settings
+from app.config import (
+    DEFAULT_GROQ_MODEL,
+    DEFAULT_LANGFUSE_BASE_URL,
+    MissingSettingError,
+    load_settings,
+)
 
 FAKE_KEY = "fake-key-for-tests"
 
@@ -43,3 +49,24 @@ def test_key_is_hidden_when_printed(no_file: Path) -> None:
     settings = load_settings(no_file, {"GROQ_API_KEY": FAKE_KEY})
     for text in (str(settings), repr(settings), f"{settings.groq_api_key}"):
         assert FAKE_KEY not in text
+
+
+def test_website_and_langfuse_settings(no_file: Path) -> None:
+    values = {
+        "GROQ_API_KEY": FAKE_KEY, "SESSION_SECRET": "hidden-1", "ADMIN_TOKEN": "hidden-2",
+        "LANGFUSE_PUBLIC_KEY": "hidden-3", "LANGFUSE_SECRET_KEY": "hidden-4",
+        "LANGFUSE_BASE_URL": "https://langfuse.example",
+    }
+    settings = load_settings(no_file, values)
+    assert settings.langfuse_base_url == "https://langfuse.example"
+    assert settings.session_secret.get_secret_value() == "hidden-1"
+    assert settings.admin_token.get_secret_value() == "hidden-2"
+    assert "hidden" not in repr(settings)
+    assert load_settings(no_file, {"GROQ_API_KEY": FAKE_KEY}).langfuse_base_url == DEFAULT_LANGFUSE_BASE_URL
+
+
+def test_env_example_names_every_setting() -> None:
+    example = (Path(__file__).parent.parent / ".env.example").read_text("utf-8")
+    source = (Path(__file__).parent.parent / "app" / "config.py").read_text("utf-8")
+    for name in re.findall(r'read\("([A-Z_]+)"\)', source):
+        assert f"\n{name}=" in example
