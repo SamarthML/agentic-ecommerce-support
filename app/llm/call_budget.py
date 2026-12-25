@@ -116,6 +116,18 @@ class CallBudget:
         if self.used_today() + calls > self.limit:
             raise CallRefusedError("daily_limit")
 
+    def fits_at(self, calls: int) -> float:
+        """The time from which this many calls fit in the daily limit. For evals."""
+        if calls > self.limit:
+            raise ValueError(f"{calls} calls never fit in a limit of {self.limit}")
+        now = time.time()
+        with self._open() as conn:
+            starts = [row[0] for row in conn.execute(
+                "SELECT start_at FROM groq_calls WHERE start_at > ? ORDER BY start_at", (now - DAY_SECONDS,)
+            )]
+        too_many = len(starts) + calls - self.limit  # so many old calls must leave the 24 hours
+        return starts[too_many - 1] + DAY_SECONDS if too_many > 0 else now
+
     @staticmethod
     def _earliest_start(conn: sqlite3.Connection, calls: int, tokens: int) -> float:
         """When this many calls and tokens fit into the last 60 seconds.

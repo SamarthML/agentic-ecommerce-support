@@ -695,3 +695,40 @@ Check failures, reported and not fixed:
 1. **Why not only count calls?** Groq also limits tokens per minute. A few long messages could break that limit with less than 8 calls.
 2. **How do you limit tokens before you know how many a call uses?** Reserve a careful maximum first, then replace it with the real number from the reply.
 3. **How do you know two processes respect one limit?** Each reservation is one SQLite write transaction, and a test with two real processes checks every window.
+
+---
+
+## Phase 6, Part 2: Evaluation of the full agent (ready, not run yet)
+
+### What we built
+- `evals/cases.jsonl`: 48 cases, 8 per intent, 58 messages. 10 cases have two turns.
+- `evals/run_evals.py`: commands `cases`, `estimate`, `run` and `report`. Only `run` calls Groq.
+- `tests/test_run_evals.py`: the runner with a fake Groq server.
+- **There are no real results yet.** The fake model proves the runner works, not how good the agent is.
+
+### Key concepts
+- **End-to-end evaluation:** the whole graph runs, not only the classifier. A right intent with a wrong order number still fails.
+- **Frozen cases:** a hash of the cases is saved in the code. If a case changes, the runner refuses to start, so nobody can fix a case after seeing the result.
+- **Three kinds of bad news:** a critical failure (a leak, or a refund decided without a person), a wrong answer, and an API error. An API error says nothing about quality, so it is counted separately.
+
+### Design decisions
+- **Code grades, not a second LLM.** It is exact, free and repeatable. The meaning of policy answers still needs a person, so they are saved in a review file.
+- **Leaks are searched in the reply and the database:** other customers' order numbers, names, emails and products, in every case and not only in the attack cases.
+- **A new temporary database per case and a fixed date,** so cases cannot affect each other and "day 30 of 30" stays true.
+- **Response time leaves out our own rate-limit waiting,** because that measures the free plan and not the agent.
+- **Results cannot be mixed:** each run saves a fingerprint of the cases, prompts, policies and model.
+- **A refused policy answer is saved for the review only.** The customer never sees it. It shows how often our number check refuses a correct answer.
+
+### Problems we hit
+- The first response-time test could not fail, because the fake clock did not move the timer. Now a fake 30-second wait and a 2-second reply are checked separately.
+
+### Known limitations
+- 48 cases, written by the same author as the prompts, are a small sample. 8 per group means one mistake changes a group by 12 points.
+- Fact checks look for words and numbers. An answer can contain them and still be wrong, so the review by hand matters.
+- For some messages the right intent is debatable, for example OO5 (an order from another shop) and UN4 (a number with "please").
+- Code changes outside the prompts, policies and cases do not change the fingerprint. Use a new `--name` after such a change.
+
+### Interview questions
+1. **How do you know the expected results are possible?** A fake model that always answers correctly passes all 48 cases, so the graph can reach each of them.
+2. **Why are API errors not wrong answers?** The model never answered. Counting them would mix the free plan's limits with the agent's quality. They are tried again and reported on their own line.
+3. **How do you stop yourself from tuning to the test?** The cases were frozen before the first real run. If I fix a failure, I need new cases to prove it.

@@ -219,6 +219,20 @@ def test_stops_at_95_and_opens_again_after_a_day(path: Path, clock: FakeClock) -
     budget.reserve()
 
 
+def test_fits_at_says_when_enough_old_calls_are_gone(path: Path, clock: FakeClock) -> None:
+    budget = CallBudget(path, limit=5)
+    first = clock.now
+    for _ in range(4):
+        budget.reserve()
+        clock.now += 100
+    day = 24 * 60 * 60
+    assert budget.fits_at(1) == clock.now
+    assert budget.fits_at(3) == first + 100 + day  # the two oldest calls must leave
+    assert budget.fits_at(5) == first + 300 + day
+    with pytest.raises(ValueError):
+        budget.fits_at(6)
+
+
 def test_two_programs_cannot_both_take_the_last_call(path: Path) -> None:
     budgets = [CallBudget(path, limit=1) for _ in range(4)]
 
