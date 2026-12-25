@@ -721,6 +721,9 @@ Check failures, reported and not fixed:
 
 ### Problems we hit
 - **Correct answers in words failed.** "Fifteen days" did not match the fact "15". The grader now turns number words into digits first, and "thirty-one" never counts as 30.
+- **The agent's own number check had similar gaps.** "Ninety days" was already refused, but "thirty-one days" was read as 30 and 1, and "one full year" was not checked at all. On the other side, "two people from our team" was refused. The agent and the grader now share `app/llm/number_words.py`, which converts number words only in time periods.
+- **The cost of that rule:** a wrong number word outside a time period, such as "fifty dollars" or "within ninety of delivery", is no longer refused. Digits are still checked everywhere, and the prompt asks for digits.
+- **The first version could hang.** One big regular expression for number lists tried a huge number of splits on text like "one hundred one hundred..." (catastrophic backtracking). Now the code goes through the numbers once, and a test checks that unusual text stays fast.
 - **A full minute could stop the run.** A message may not start a call after 45 seconds, which is right for a customer but not for an evaluation. The runner now has no such limit. If Groq itself keeps answering 429, the runner waits 60 seconds and tries the case again, at most twice. After that it stops, because it is probably the daily limit.
 - The first response-time test could not fail, because the fake clock did not move the timer. Now a fake 30-second wait and a 2-second reply are checked separately.
 

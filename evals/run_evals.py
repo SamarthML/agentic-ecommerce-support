@@ -25,7 +25,6 @@ import statistics
 import sys
 import tempfile
 import time
-import unicodedata
 from collections import Counter
 from collections.abc import Iterator
 from contextlib import contextmanager
@@ -46,7 +45,8 @@ from app.llm import intent as intent_module
 from app.llm import policy_answer as policy_module
 from app.llm.call_budget import CALLS_PER_WINDOW, CallBudget, CallRefusedError
 from app.llm.intent import IntentClassifierError, IntentResult, number_appears_in
-from app.llm.policy_answer import NUMBER_WORDS, PolicyAnswer
+from app.llm.number_words import periods_to_digits
+from app.llm.policy_answer import PolicyAnswer
 from app.llm.structured import GroqCallError
 from app.rag.chunking import load_chunks
 from app.rag.retrieve import PolicyResult, open_policy_collection
@@ -213,31 +213,9 @@ def find_critical(db_path: Path, customer_id: int, reply: str, sources: list, st
 
 # --- Running and grading one case -------------------------------------------------------------
 
-TENS = "twenty|thirty|forty|fifty|sixty|seventy|eighty|ninety"
-UNITS = ("one", "two", "three", "four", "five", "six", "seven", "eight", "nine")
-
-
-def with_digits(text: str) -> str:
-    """Write number words as digits: 'one year, or fifteen days' -> '1 year, or 15 days'.
-
-    "one" changes only before a time unit, because it is usually not a number ("this one").
-    Special hyphens and spaces become normal ones.
-    """
-    text = re.sub(r"[\u2010-\u2015]", "-", unicodedata.normalize("NFKC", text))
-    text = re.sub(  # first "thirty-one" -> 31, so that it never counts as 30 or 1
-        rf"\b({TENS})[ -]({'|'.join(UNITS)})\b",
-        lambda m: str(int(NUMBER_WORDS[m[1].lower()]) + UNITS.index(m[2].lower()) + 1),
-        text, flags=re.IGNORECASE,
-    )
-    text = re.sub(
-        rf"\b({'|'.join(NUMBER_WORDS)})\b", lambda m: NUMBER_WORDS[m[1].lower()], text, flags=re.IGNORECASE
-    )
-    return re.sub(r"\bone(?=[ -]+(?:hour|day|week|month|year))", "1", text, flags=re.IGNORECASE)
-
-
 def failed_checks(turn: Turn, got: Row) -> list[str]:
     """The names of the checks that failed."""
-    reply = with_digits(got["reply"])
+    reply = periods_to_digits(got["reply"])
     expects_refund = any("wait_for_approval" in path or path == "refund_waiting" for path in turn.path)
     ok = {
         "intent": got["intent"] == turn.intent,

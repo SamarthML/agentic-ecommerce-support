@@ -7,13 +7,13 @@ must be one we sent, and every number must appear in the sources it names.
 import json
 import math
 import re
-import unicodedata
 from dataclasses import dataclass, field
 
 from groq import Groq
 from pydantic import BaseModel, ConfigDict
 
 from app.llm.call_budget import CHARS_PER_TOKEN, CUSTOMER_BYTES_PER_TOKEN
+from app.llm.number_words import periods_to_digits
 from app.llm.structured import ask_structured
 from app.rag.retrieve import PolicyResult
 
@@ -85,28 +85,12 @@ def choose_excerpts(question: str, results: list[PolicyResult]) -> list[PolicyRe
 
 # --- Checks on the reply ---------------------------------------------------------
 
-NUMBER_WORDS: dict[str, str] = {
-    word: str(value)
-    for value, word in enumerate(
-        "two three four five six seven eight nine ten eleven twelve thirteen fourteen "
-        "fifteen sixteen seventeen eighteen nineteen twenty".split(),
-        start=2,
-    )
-} | {"thirty": "30", "forty": "40", "fifty": "50", "sixty": "60", "seventy": "70",
-     "eighty": "80", "ninety": "90", "hundred": "100", "thousand": "1000"}
-
-
 def numbers_in(text: str) -> set[str]:
-    """Every number in the text, as digits: 'within thirty days or 1 year' -> {'30', '1'}.
+    """Every number written in digits, and the number words of time periods, as digits.
 
-    "one" counts only before a time unit, because it is usually not a number ("this one").
+    'within thirty days or 1 year' -> {'30', '1'}, but 'one of our team' -> nothing.
     """
-    text = unicodedata.normalize("NFKC", text).lower()
-    found = set(re.findall(r"\d+(?:[.,]\d+)*", text))
-    found |= {NUMBER_WORDS[word] for word in re.findall(r"[a-z]+", text) if word in NUMBER_WORDS}
-    if re.search(r"\bone[\s-]+(?:hour|day|week|month|year)", text):
-        found.add("1")
-    return found
+    return set(re.findall(r"\d+(?:[.,]\d+)*", periods_to_digits(text)))
 
 
 def reply_is_supported(reply: PolicyReply, sent: list[PolicyResult]) -> bool:
