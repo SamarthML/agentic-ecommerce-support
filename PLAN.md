@@ -72,11 +72,11 @@ agentic-ecommerce-support/
 Finish and commit each phase before starting the next. Each one ends with something that works.
 
 ### Phase 1: Data and tools (no LLM)
-- [ ] Repo, virtual environment, `.env.example`, `.gitignore`
-- [ ] SQLite tables: customers, orders, order_items, refund_requests, handoffs
-- [ ] Seed about 10 customers and 40 orders, including edge cases: late, delivered, cancelled, outside return window
-- [ ] Order lookup and eligibility functions
-- [ ] **Done when:** tests pass, including "customer A cannot read customer B's order"
+- [x] Repo, virtual environment, `.env.example`, `.gitignore`
+- [x] SQLite tables: customers, orders, order_items, refund_requests, handoffs
+- [x] Seed about 10 customers and 40 orders, including edge cases: late, delivered, cancelled, outside return window
+- [x] Order lookup and eligibility functions
+- [x] **Done when:** tests pass, including "customer A cannot read customer B's order"
 
 ### Phase 2: Knowledge base
 - [ ] Write 4 short policy documents
