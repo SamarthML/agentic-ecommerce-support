@@ -1,0 +1,15 @@
+# Secrets: never commit real keys
+.env
+
+# Virtual environment
+.venv/
+
+# Python cache files
+__pycache__/
+*.pyc
+
+# Test cache
+.pytest_cache/
+
+# Local SQLite database (recreate it with: python -m app.db.init_db)
+data/*.db
