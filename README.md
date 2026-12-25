@@ -1,0 +1,184 @@
+# Agentic E-commerce Support
+
+A customer-support agent for an online shop, built with LangGraph. It finds out what a customer wants, looks up their orders, answers policy questions with a source, and hands over to a person when it should. Refunds always wait for a person's decision.
+
+**All data is synthetic.** The customers, orders, products and policies are invented, and no real money moves.
+
+## The problem
+
+A support chatbot that lets an LLM decide everything is risky. It can be talked into a refund, show one customer another customer's order, or invent a policy.
+
+This project gives the LLM two small jobs: sort the message, and put policy text into words. Plain code does everything that can cause damage, and a person approves every refund.
+
+## Features
+
+| The customer wants | What the agent does |
+|---|---|
+| Order status | Looks up the order, only among the customer's own orders |
+| A policy answer | Searches the policy documents and answers with the source, or hands over |
+| A refund | Checks the return rules in code, saves a request and waits for a person |
+| A person | Saves a handoff with the reason and a summary |
+| Something else | Declines politely |
+| Unclear | Asks one question, then hands over if it is still unclear |
+
+There is also:
+
+- a chat page and an approvals page
+- a terminal chat with the same agent
+- optional tracing in Langfuse, without message text
+- one shared limit for all Groq calls, made for the free plan
+
+## Screenshots
+
+**A refund request in the chat**
+
+![Chat page with a refund request that waits for review](docs/images/chat-refund.png)
+
+**The approvals page**
+
+![Approvals page with a refund request to approve or reject](docs/images/approvals.png)
+
+**One conversation in Langfuse**
+
+![Langfuse trace with one step per graph node](docs/images/langfuse-trace.png)
+
+## Architecture
+
+```mermaid
+flowchart TD
+    page["Chat page"] --> api["FastAPI: signed session cookie"]
+    api --> service["SupportChat: checks who owns the chat"]
+    cli["Terminal chat"] --> service
+    service --> classify["classify (LLM): intent and order number"]
+
+    classify -->|order_status| order["Order lookup"]
+    classify -->|policy_question| search["Policy search (ChromaDB)"]
+    classify -->|return_refund| rules["Return rules in Python"]
+    classify -->|out_of_scope| decline["Polite decline"]
+    classify -->|unclear| ask["One clarifying question"]
+    classify -->|human_request or still unclear| handoff["Handoff to a person"]
+
+    search --> answer["Answer (LLM), then checks in code"]
+    search -->|nothing relevant| handoff
+    answer -->|not covered, or a check failed| handoff
+    rules -->|late or partly returnable| handoff
+    rules -->|eligible| save["Save a pending request"]
+    save --> pause["Pause until a person decides"]
+    admin["Approvals page or terminal"] -->|approve or reject| pause
+
+    order --> db[("SQLite: shop data")]
+    save --> db
+    handoff --> db
+    service --> checkpoints[("SQLite: saved chats")]
+```
+
+Every LLM call goes to Groq (`openai/gpt-oss-20b`) and passes the shared call limit first. The embedding model runs locally.
+
+## Design decisions
+
+- **Code decides who can get a refund, not the LLM.** The return rules are one pure Python function with tests for the exact last day.
+- **The customer's identity never comes from the message.** It comes from the signed session, and every order query filters by it. A missing order and another customer's order get the same reply.
+- **The graph cannot approve a refund.** It saves a request and pauses. Only the separate approval code changes the status, and a paused chat survives a restart.
+- **Policy answers are checked before they are shown.** Every cited source must be one we sent, and every number must appear in it. Otherwise a person takes over.
+- **No confidence scores.** An LLM's own number is unreliable, so `unclear` is a normal intent with its own path.
+- **A rolling limit for Groq.** At most 8 calls and 7,000 tokens in any 60 seconds, and 95 calls in 24 hours. The website, terminal and evaluation share it.
+
+[LEARNING.md](LEARNING.md) explains each step, the problems and the reasons in more detail.
+
+## Setup
+
+You need Python 3.12 and a [Groq API key](https://console.groq.com/keys). These commands are for Windows PowerShell. On macOS or Linux, use `source .venv/bin/activate` and `cp`.
+
+```powershell
+python -m venv .venv
+.venv\Scripts\Activate.ps1
+pip install -r requirements.txt
+Copy-Item .env.example .env      # then fill in the values, as the file explains
+python -m app.db.seed            # create the synthetic shop
+python -m app.rag.ingest         # build the policy index (downloads a small model once)
+python -m app.main
+```
+
+- Chat: http://127.0.0.1:8000/
+- Approvals: http://127.0.0.1:8000/admin (needs the `ADMIN_TOKEN` from your `.env`)
+
+Good first messages as customer 1 (Ava Patel): "Where is order 1042?" and "I want a refund for order 1042".
+
+The order dates are relative to the day you run the seed command. Run it again to get fresh dates. This deletes all demo refunds and handoffs.
+
+### Terminal
+
+```powershell
+python -m app.cli chat --customer 1
+python -m app.cli refunds list
+python -m app.cli refunds approve 1 --by Dana
+```
+
+### Docker
+
+```powershell
+docker compose up --build
+```
+
+This also needs the `.env` file. The port is open on this computer only, and `.env` is not copied into the image. **The Docker setup has not been built or run yet.**
+
+## Tests
+
+```powershell
+python -m pytest                        # all tests except the ones that call Groq
+python -m pytest -m "not real_model"    # also without the local embedding model
+```
+
+The tests need no API key, because the LLM is replaced by a fake. GitHub Actions runs the second command on every push to `main` and on pull requests.
+
+Five tests are marked as expected failures. They record known weak spots of the policy search.
+
+## Evaluation
+
+**Results of the full agent: pending.** The evaluation is built and tested with a fake model, but it has not run with the real one yet.
+
+| Measure | Result |
+|---|---|
+| Critical failures (data leak, or a refund decided without a person) | pending |
+| Cases passed | pending |
+| Intent | pending |
+| Order number | pending |
+| Correct path | pending |
+| Eligibility decision | pending |
+| Correct source | pending |
+| Correct handoff | pending |
+| Response time | pending |
+
+There are 48 cases, 8 per intent. They include two-turn chats, injection attempts, other customers' orders, late orders, exact return limits and questions the policy does not answer. The cases were frozen before the first real run.
+
+```powershell
+python -m evals.run_evals estimate   # calls needed and calls left, without Groq
+python -m evals.run_evals run        # uses about 65 Groq calls
+```
+
+A stopped run continues with the same command.
+
+## Security
+
+- **Sessions:** the cookie is signed, hidden from JavaScript and not sent by other websites.
+- **Approvals:** the approvals API needs an admin token of at least 32 characters.
+- **Pages:** customer text is never inserted as HTML, and a strict Content-Security-Policy is a second layer.
+- **Prompt injection:** we assume that it can succeed. The classifier can only return one of six labels and a number, so it has nothing to approve or reveal.
+- **Privacy:** traces hold no message text, and logs hold only error types.
+- **Secrets:** keys live only in `.env`, which is excluded from git and from the Docker image.
+
+**Do not put this demo on the internet.** The sign-in lets anyone choose any customer.
+
+## Limitations
+
+- The quality of the full agent is not measured yet.
+- There is no real login. One admin token is shared, and the name of the person who decides is typed by hand.
+- Refunds cover whole orders only. Mixed orders go to a person.
+- The number check cannot catch a wrong policy answer that contains no number. It can also refuse a correct answer that repeats a number from the question.
+- While a refund waits, that chat answers only that it is under review.
+- Groq's free plan allows few calls. When the limit is reached, the customer is asked to try again later.
+- It is made for one server process and English messages.
+
+## How it was built
+
+This project was built with [Claude Code](https://claude.com/claude-code), Anthropic's coding agent. It wrote the code, tests and documents from my plan and instructions.
