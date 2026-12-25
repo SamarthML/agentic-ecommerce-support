@@ -7,12 +7,15 @@ from datetime import date
 from pathlib import Path
 
 from langgraph.graph.state import CompiledStateGraph
+from langgraph.types import StateSnapshot
 
+from app.db.connection import open_db
 from app.graph import replies
 from app.graph.state import AgentContext
 from app.llm.intent import MAX_MESSAGE_CHARS, IntentResult
 from app.llm.policy_answer import PolicyAnswer
 from app.rag.retrieve import PolicyResult
+from app.tools.threads import ThreadAccessError, claim_thread, thread_owner
 
 logger = logging.getLogger(__name__)
 
@@ -29,8 +32,27 @@ class SupportChat:
     answer_policy: Callable[[str, list[PolicyResult]], PolicyAnswer]
     today: Callable[[], date] = date.today
 
+    def _snapshot(self, thread_id: str) -> StateSnapshot:
+        return self.graph.get_state({"configurable": {"thread_id": thread_id}})
+
+    def _claim(self, customer_id: int, thread_id: str) -> None:
+        """Raise ThreadAccessError unless this customer owns, or may start, the thread."""
+        with open_db(self.db_path) as conn:
+            # A saved conversation without an owner (the shop data was reset) stays closed.
+            if thread_owner(conn, thread_id) is None and self._snapshot(thread_id).values:
+                raise ThreadAccessError
+            claim_thread(conn, thread_id, customer_id)
+
+    def history(self, customer_id: int, thread_id: str) -> list[dict[str, str]]:
+        """The saved messages of the customer's own conversation, oldest first."""
+        self._claim(customer_id, thread_id)
+        return self._snapshot(thread_id).values.get("messages", [])
+
     def send(self, customer_id: int, thread_id: str, message: str) -> str:
-        """Answer one customer message. customer_id must come from the session."""
+        """Answer one customer message. customer_id must come from the session.
+
+        Raises ThreadAccessError if the conversation belongs to another customer.
+        """
         text = message.strip()
         if not text:
             return EMPTY_MESSAGE
@@ -47,12 +69,19 @@ class SupportChat:
             answer_policy=self.answer_policy,
         )
         try:
+            self._claim(customer_id, thread_id)
+            snapshot = self._snapshot(thread_id)
+            if snapshot.interrupts:
+                # Invoking the graph now would drop the pause, so it is not called at all.
+                return replies.refund_waiting(snapshot.interrupts[0].value)
             result = self.graph.invoke(
                 {"user_message": text, "messages": [{"role": "user", "content": text}]},
                 {"configurable": {"thread_id": thread_id}},
                 context=context,
                 durability="sync",  # save each step before the next one starts
             )
+        except ThreadAccessError:
+            raise
         except Exception as error:
             logger.error("Graph run failed: %s", type(error).__name__)
             return replies.SOMETHING_WENT_WRONG

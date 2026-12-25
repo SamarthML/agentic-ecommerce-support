@@ -236,6 +236,7 @@ def build_orders(reference_date: date) -> list[SeedOrder]:
 
 # Children first: a parent row cannot be deleted while rows still point to it.
 TABLES_IN_DELETE_ORDER: list[str] = [
+    "chat_threads",
     "handoffs",
     "refund_requests",
     "order_items",

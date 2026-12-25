@@ -81,3 +81,11 @@ CREATE TABLE IF NOT EXISTS handoffs (
     status       TEXT    NOT NULL DEFAULT 'open' CHECK (status IN ('open', 'closed')),
     created_at   TEXT    NOT NULL
 );
+
+
+-- Which customer owns a conversation. Nobody else may read or continue it.
+CREATE TABLE IF NOT EXISTS chat_threads (
+    thread_id    TEXT    PRIMARY KEY,
+    customer_id  INTEGER NOT NULL REFERENCES customers(id),
+    created_at   TEXT    NOT NULL
+);

@@ -13,14 +13,22 @@ from functools import wraps
 from typing import Any
 
 from langgraph.runtime import Runtime
+from langgraph.types import interrupt
 
 from app.db.connection import open_db
 from app.graph import replies
 from app.graph.state import AgentContext, AgentState
 from app.llm.intent import IntentClassifierError
 from app.rag.retrieve import PolicyResult
+from app.rules.eligibility import Decision, EligibilityResult, check_refund_eligibility
 from app.tools.handoff import build_summary, save_handoff
 from app.tools.orders import Order, get_order, list_recent_orders
+from app.tools.refunds import (
+    RefundRequest,
+    create_refund_request,
+    get_active_refund,
+    get_customer_refund,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -65,6 +73,10 @@ def order_to_dict(order: Order) -> dict[str, Any]:
     return {"id": order.id, "status": order.status, "total_cents": order.total_cents}
 
 
+def eligibility_to_dict(result: EligibilityResult) -> dict[str, Any]:
+    return {"decision": result.decision.value, "reason_code": result.reason_code.value}
+
+
 def find_order(context: AgentContext, order_id: int) -> Order | None:
     """The customer's own order, or None if it is missing or belongs to someone else."""
     with open_db(context.db_path) as conn:
@@ -89,6 +101,9 @@ def begin_turn(state: AgentState) -> Update:
         "order_id": None,
         "order": None,
         "retrieved_docs": [],
+        "eligibility": None,
+        "refund_ready": False,
+        "refund_request_id": None,
         "handoff_reason": None,
         "reply": None,
     }
@@ -155,6 +170,82 @@ def answer_policy(state: AgentState, runtime: Runtime[AgentContext]) -> Update:
     if answer.problem:
         return {"handoff_reason": answer.problem}
     return say(replies.policy_reply(answer.text, answer.sources))
+
+
+@handoff_on_error
+def check_refund(state: AgentState, runtime: Runtime[AgentContext]) -> Update:
+    """Decide in code whether this refund may go to a person for approval."""
+    context = runtime.context
+    order_id = state["order_id"]
+    if order_id is None:
+        return ask_which_order(context, "return_refund")
+    order = find_order(context, order_id)
+    if order is None:
+        return say(replies.ORDER_NOT_FOUND) | {"awaiting_order_for": "return_refund"}
+    found: Update = {"order": order_to_dict(order)}
+
+    with open_db(context.db_path) as conn:
+        active = get_active_refund(conn, context.customer_id, order.id)
+    if active is not None:
+        if is_unfinished_here(active, context):
+            return found | {"refund_ready": True}
+        return found | say(replies.refund_duplicate(active))
+
+    result = check_refund_eligibility(order, context.today)
+    found["eligibility"] = eligibility_to_dict(result)
+    if result.decision == Decision.ELIGIBLE:
+        return found | {"refund_ready": True}
+    if result.decision == Decision.NOT_ELIGIBLE:
+        return found | say(replies.refund_not_eligible(order.id, result))
+    return found | {"handoff_reason": f"refund_{result.reason_code.value}"}
+
+
+def is_unfinished_here(request: RefundRequest, context: AgentContext) -> bool:
+    """True if this same chat saved the request but stopped before it could pause.
+
+    A chat that did pause never reaches the graph again until a person decides.
+    """
+    return request.status == "pending" and request.thread_id == context.thread_id
+
+
+@handoff_on_error
+def save_refund_request(state: AgentState, runtime: Runtime[AgentContext]) -> Update:
+    """Save the pending request. A separate node from the pause, so resuming never repeats it."""
+    context = runtime.context
+    order = find_order(context, state["order_id"])
+    if order is None:
+        raise LookupError("the order disappeared")
+    with open_db(context.db_path) as conn:
+        request = create_refund_request(
+            conn, context.customer_id, order, context.thread_id,
+            reason=state.get("request_text") or state["user_message"],
+        )
+    if not is_unfinished_here(request, context):  # another chat was faster
+        return say(replies.refund_duplicate(request))
+    return say(replies.refund_sent_for_review(request)) | {"refund_request_id": request.id}
+
+
+def wait_for_approval(state: AgentState, runtime: Runtime[AgentContext]) -> Update:
+    """Pause until a person has decided, then tell the customer.
+
+    interrupt() stops the run here. On resume this node runs again from its first
+    line, so it only reads. It trusts the database, not the resume value: if the
+    request is still pending, it pauses again.
+    """
+    def load() -> RefundRequest:
+        with open_db(runtime.context.db_path) as conn:
+            request = get_customer_refund(
+                conn, runtime.context.customer_id, state["refund_request_id"]
+            )
+        if request is None:
+            raise LookupError("the refund request disappeared")
+        return request
+
+    request = load()
+    while request.status == "pending":
+        interrupt({"refund_request_id": request.id, "order_id": request.order_id})
+        request = load()
+    return say(replies.refund_decided(request))
 
 
 def ask_clarification(state: AgentState) -> Update:

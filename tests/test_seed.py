@@ -15,7 +15,7 @@ from app.db.connection import get_connection
 from app.db.seed import SeedItem, SeedOrder, seed_database
 
 REFERENCE_DATE: date = date(2026, 12, 25)
-TABLES: list[str] = ["customers", "orders", "order_items", "refund_requests", "handoffs"]
+TABLES: list[str] = ["customers", "orders", "order_items", "refund_requests", "handoffs", "chat_threads"]
 
 
 @pytest.fixture
@@ -36,11 +36,11 @@ def count_rows(db_path: Path, table: str) -> int:
 
 
 def dump_all_tables(db_path: Path) -> dict[str, list[tuple]]:
-    """Return every row of every table, sorted by id, for exact comparison."""
+    """Return every row of every table, in insertion order, for exact comparison."""
     conn = get_connection(db_path)
     try:
         return {
-            table: [tuple(row) for row in conn.execute(f"SELECT * FROM {table} ORDER BY id")]
+            table: [tuple(row) for row in conn.execute(f"SELECT * FROM {table} ORDER BY rowid")]
             for table in TABLES
         }
     finally:

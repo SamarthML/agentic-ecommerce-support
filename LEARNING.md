@@ -540,8 +540,40 @@ Check failures, reported and not fixed:
 - The number check cannot catch a wrong claim without a number, or a right number with the wrong meaning ("30 weeks").
 - An answer that repeats a number from the question ("45 days is too late") is refused and handed off. This is safe, but sometimes unnecessary.
 - Answer quality with the real model has not been tested.
+- On the 23 retrieval sample questions that return results, no chunk was dropped, and the largest estimate was 852 tokens. These are estimates, not Groq's own count.
 
 ### Interview questions
 1. **How do you reduce hallucinated policy answers?** Retrieval with a cutoff, a strict schema with an `answerable` flag, and code checks on sources and numbers. Anything that fails goes to a person.
 2. **Why check numbers specifically?** In policies the costly mistakes are numbers, such as 30 or 60 days, and code can compare them exactly.
 3. **What is still unprotected?** Wrong statements without numbers. That needs an evaluation set, or a second model as a judge.
+
+---
+
+## Phase 4, Step 1: Refunds, human approval and chat ownership
+
+### What we built
+- `app/tools/refunds.py`: save, read and decide refund requests. `app/approvals.py`: `decide_refund()`, the only code that approves or rejects.
+- `app/tools/threads.py` and the `chat_threads` table: each conversation belongs to one customer.
+- Nodes `check_refund` -> `save_refund_request` -> `wait_for_approval`.
+
+### Key concepts
+- **Interrupt:** `interrupt()` stops the run and saves it. `Command(resume=...)` continues it later, even in another process.
+- **A resumed node starts again from its first line.** So saving is in its own node before the pause, and the waiting node only reads.
+- **Idempotent:** running something twice has the same effect as once. Saving uses the unique index, and deciding uses `UPDATE ... WHERE status = 'pending'`.
+
+### Design decisions
+- **The database holds the decision, not the resume value.** `wait_for_approval` reads the request again and pauses again if it is still pending. So even a wrong resume call cannot approve anything.
+- **Decide first, resume second.** If resuming fails, the decision is safe, and running the same command again finishes it. The first `decided_by` is kept.
+- **While a refund waits, messages never reach the graph or the LLM.** Starting a normal run on a paused thread would drop the pause.
+- **The unique index prevents duplicates,** not a check before the insert, because two chats could pass a check at the same moment.
+- **A saved conversation without an owner stays closed.** Resetting the shop deletes owners, and otherwise anyone could claim an old thread.
+
+### Known limitations
+- While a refund waits, that chat answers only "under review", and those messages are not saved. Other questions need a new chat.
+- `decided_by` is a typed name. Version 1 has no staff login.
+- Asking for a person several times saves several handoffs.
+
+### Interview questions
+1. **Why must saving and pausing be in different nodes?** The paused node runs again from the start on resume. If it also saved, the save would run twice.
+2. **How do you know a chat message cannot approve a refund?** The graph has no approve code. Only `decide_refund()` changes the status, and the graph only reads it.
+3. **What if the app crashes between approving and telling the customer?** The decision is already in the database and the chat is still paused. Running the same command again resumes it.

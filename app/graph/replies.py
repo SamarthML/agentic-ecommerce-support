@@ -1,9 +1,12 @@
 """Every reply that is written by code instead of the LLM. No database, no clock."""
 
 from datetime import date
+from typing import Any
 
 from app.rag.retrieve import PolicyResult
+from app.rules.eligibility import EligibilityResult, ItemReasonCode, ItemResult, ReasonCode
 from app.tools.orders import Order
+from app.tools.refunds import RefundRequest
 
 ASK_CLARIFICATION: str = (
     "I'm not sure what you need. Is it about an order, a refund, or our shop policies? "
@@ -31,6 +34,12 @@ HANDOFF_OPENINGS: dict[str, str] = {
     "policy_not_found": NOT_COVERED,
     "policy_not_answerable": NOT_COVERED,
     "policy_check_failed": NOT_COVERED,
+    "refund_delivery_late": (
+        "Your order is late, and I am sorry about that. A person has to look at refunds for late orders."
+    ),
+    "refund_some_items_returnable": (
+        "Some items in this order can be returned and others cannot, so a person has to decide."
+    ),
 }
 DEFAULT_HANDOFF_OPENING: str = "Sorry, I could not complete this myself."
 
@@ -73,6 +82,64 @@ def order_status_reply(order: Order) -> str:
 def policy_reply(text: str, sources: tuple[PolicyResult, ...]) -> str:
     names = ", ".join(f"{source.source} ({source.heading})" for source in sources)
     return f"{text}\n\nSource: {names}"
+
+
+# --- Refunds. No reply may say that money was paid. ----------------------------------
+
+def refund_not_eligible(order_id: int, result: EligibilityResult) -> str:
+    opening = f"Order {order_id} cannot be refunded"
+    if result.reason_code == ReasonCode.ORDER_CANCELLED:
+        return f"{opening} through a return, because it was cancelled."
+    if result.reason_code == ReasonCode.NOT_DELIVERED_YET:
+        return f"{opening} yet, because it has not been delivered. You can ask again after it arrives."
+    reasons = "\n".join(f"- {_item_reason(item)}" for item in result.item_results)
+    return f"{opening}:\n{reasons}" if reasons else f"{opening}."
+
+
+def _item_reason(item: ItemResult) -> str:
+    if item.reason_code == ItemReasonCode.FINAL_SALE:
+        return f"{item.product_name}: final-sale items cannot be returned."
+    if item.last_return_date is not None:
+        return f"{item.product_name}: the last day to return it was {format_date(item.last_return_date)}."
+    return f"{item.product_name}: it cannot be returned."
+
+
+def refund_sent_for_review(request: RefundRequest) -> str:
+    return (
+        f"Your refund request {request.id} for order {request.order_id} "
+        f"({format_money(request.amount_cents)}) is waiting for review. A person will approve or "
+        "reject it. It is not approved yet."
+    )
+
+
+def refund_waiting(pause: dict[str, Any]) -> str:
+    return (
+        f"Your refund request {pause['refund_request_id']} for order {pause['order_id']} is still "
+        "under review by our support team. I will post the decision in this chat. "
+        "For anything else, please start a new chat."
+    )
+
+
+def refund_duplicate(request: RefundRequest) -> str:
+    if request.status == "approved":
+        return (
+            f"Refund request {request.id} for order {request.order_id} was already approved, "
+            "so I cannot open another one."
+        )
+    return (
+        f"Order {request.order_id} already has refund request {request.id}, which is still under "
+        "review. I did not open another one."
+    )
+
+
+def refund_decided(request: RefundRequest) -> str:
+    subject = f"refund request {request.id} for order {request.order_id}"
+    if request.status == "approved":
+        return (
+            f"Our support team approved {subject} ({format_money(request.amount_cents)}). "
+            "This demo shop does not move real money, so no payment has been made."
+        )
+    return f"Our support team rejected {subject}. If you have questions, reply \"talk to a person\"."
 
 
 def ask_for_order_number(orders: list[Order]) -> str:

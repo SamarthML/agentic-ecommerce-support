@@ -35,6 +35,9 @@ class AgentState(TypedDict, total=False):
     order_id: int | None            # as the customer wrote it: not proof of ownership
     order: dict[str, Any] | None    # only ever an order that belongs to this customer
     retrieved_docs: list[dict[str, Any]]  # policy chunks found for this question
+    eligibility: dict[str, Any] | None
+    refund_ready: bool              # the request may be saved and sent to a person
+    refund_request_id: int | None
     handoff_reason: str | None
     reply: str | None
 

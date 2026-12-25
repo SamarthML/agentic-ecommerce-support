@@ -14,6 +14,7 @@ from app.db.connection import get_connection
 from app.db.init_db import create_database, list_tables
 
 EXPECTED_TABLES: list[str] = [
+    "chat_threads",
     "customers",
     "handoffs",
     "order_items",
@@ -57,7 +58,7 @@ def insert_refund(conn: sqlite3.Connection, status: str) -> None:
     )
 
 
-def test_all_five_tables_exist(db_path: Path) -> None:
+def test_all_tables_exist(db_path: Path) -> None:
     assert list_tables(db_path) == EXPECTED_TABLES
 
 

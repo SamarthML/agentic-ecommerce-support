@@ -24,6 +24,7 @@ DEFAULT_CHECKPOINT_PATH: Path = PROJECT_ROOT / "data" / "checkpoints.db"
 NODE_FOR_INTENT: dict[str, str] = {
     "order_status": "order_status",
     "policy_question": "retrieve_policy",
+    "return_refund": "check_refund",
     "out_of_scope": "out_of_scope",
     "unclear": "ask_clarification",
 }
@@ -34,6 +35,14 @@ def after_classify(state: AgentState) -> str:
         return "create_handoff"
     # An intent without its own path goes to a person.
     return NODE_FOR_INTENT.get(state["intent"], "create_handoff")
+
+
+def after_check_refund(state: AgentState) -> str:
+    return "save_refund_request" if state.get("refund_ready") else handoff_or_end(state)
+
+
+def after_save_refund(state: AgentState) -> str:
+    return "wait_for_approval" if state.get("refund_request_id") else handoff_or_end(state)
 
 
 def after_retrieve(state: AgentState) -> str:
@@ -51,6 +60,9 @@ def build_graph(checkpointer: BaseCheckpointSaver) -> CompiledStateGraph:
     graph.add_node("order_status", nodes.order_status)
     graph.add_node("retrieve_policy", nodes.retrieve_policy)
     graph.add_node("answer_policy", nodes.answer_policy)
+    graph.add_node("check_refund", nodes.check_refund)
+    graph.add_node("save_refund_request", nodes.save_refund_request)
+    graph.add_node("wait_for_approval", nodes.wait_for_approval)
     graph.add_node("ask_clarification", nodes.ask_clarification)
     graph.add_node("out_of_scope", nodes.out_of_scope)
     graph.add_node("create_handoff", nodes.create_handoff)
@@ -65,6 +77,13 @@ def build_graph(checkpointer: BaseCheckpointSaver) -> CompiledStateGraph:
         "retrieve_policy", after_retrieve, ["answer_policy", "create_handoff"]
     )
     graph.add_conditional_edges("answer_policy", handoff_or_end, ["create_handoff", END])
+    graph.add_conditional_edges(
+        "check_refund", after_check_refund, ["save_refund_request", "create_handoff", END]
+    )
+    graph.add_conditional_edges(
+        "save_refund_request", after_save_refund, ["wait_for_approval", "create_handoff", END]
+    )
+    graph.add_edge("wait_for_approval", END)
     graph.add_edge("ask_clarification", END)
     graph.add_edge("out_of_scope", END)
     graph.add_edge("create_handoff", END)
