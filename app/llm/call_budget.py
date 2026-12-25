@@ -3,9 +3,15 @@
 Every HTTP attempt first reserves a place in data/groq_calls.db, including the SDK's
 hidden retries, because the hooks run inside httpx. SQLite lets only one process write
 at a time, so two programs can never take the same place. Only the time, status and
-token count are stored: never the key or the message.
+token counts are stored: never the key or the message.
+
+The pace is a rolling limit: in any 60 seconds, at most 8 calls and 7,000 tokens. The real
+token count is only known after the reply, so a call first reserves a careful estimate,
+and the real number replaces it.
 """
 
+import json
+import math
 import sqlite3
 import time
 from collections.abc import Iterator
@@ -20,9 +26,17 @@ from groq import DefaultHttpxClient
 from app.db.connection import PROJECT_ROOT
 
 CALL_DB: Path = PROJECT_ROOT / "data" / "groq_calls.db"
-MIN_SECONDS_BETWEEN_CALLS: float = 7.0
+WINDOW_SECONDS: float = 60.0
+CALLS_PER_WINDOW: int = 8       # Groq's own limit is 10 a minute
+TOKENS_PER_WINDOW: int = 7000   # Groq's own limit is 8,000 a minute
 DAILY_LIMIT: int = 95  # attempts in the last 24 hours; Groq's own limit is 100
 DAY_SECONDS: float = 24 * 60 * 60
+
+# Real classifier calls used about 4.7 characters per token, counting the schema and
+# Groq's own message wrapping. 4 is a careful estimate for our English text. Customer
+# text can be anything, so it counts as 1 token per 2 bytes.
+CHARS_PER_TOKEN: float = 4.0
+CUSTOMER_BYTES_PER_TOKEN: float = 2.0
 
 # When the current message must have started its last call. None means no limit (evals).
 _deadline: ContextVar[float | None] = ContextVar("groq_deadline", default=None)
@@ -31,7 +45,7 @@ _deadline: ContextVar[float | None] = ContextVar("groq_deadline", default=None)
 class CallRefusedError(RuntimeError):
     """Our own counter stopped a call before it was sent."""
 
-    def __init__(self, reason: Literal["daily_limit", "too_busy"]) -> None:
+    def __init__(self, reason: Literal["daily_limit", "too_busy", "too_large"]) -> None:
         super().__init__(f"Groq call not sent: {reason}")
         self.reason = reason
 
@@ -46,16 +60,35 @@ def time_limit(seconds: float) -> Iterator[None]:
         _deadline.reset(token)
 
 
+def estimate_request_tokens(request: httpx.Request) -> int:
+    """The most tokens this request should use: the prompt, the schema and the longest reply."""
+    body = json.loads(request.read() or b"{}")
+    ours = json.dumps(body.get("response_format", {}))
+    customer = 0
+    for message in body.get("messages", []):
+        if message["role"] == "system":
+            ours += message["content"]
+        else:
+            customer += len(message["content"].encode("utf-8"))
+    prompt = len(ours) / CHARS_PER_TOKEN + customer / CUSTOMER_BYTES_PER_TOKEN
+    return math.ceil(prompt) + int(body.get("max_completion_tokens") or 0)
+
+
 class CallBudget:
     def __init__(self, db_path: Path = CALL_DB, limit: int = DAILY_LIMIT) -> None:
         self.db_path = db_path
         self.limit = limit
+        self.waited_seconds: float = 0.0  # total time that this object's calls waited for a place
         db_path.parent.mkdir(parents=True, exist_ok=True)
         with self._open() as conn:
             conn.execute(
                 "CREATE TABLE IF NOT EXISTS groq_calls (id INTEGER PRIMARY KEY, "
-                "start_at REAL NOT NULL, status INTEGER, total_tokens INTEGER)"
+                "start_at REAL NOT NULL, status INTEGER, total_tokens INTEGER, "
+                "reserved_tokens INTEGER)"
             )
+            columns = {row[1] for row in conn.execute("PRAGMA table_info(groq_calls)")}
+            if "reserved_tokens" not in columns:  # a counter file made before the rolling limit
+                conn.execute("ALTER TABLE groq_calls ADD COLUMN reserved_tokens INTEGER")
 
     @contextmanager
     def _open(self) -> Iterator[sqlite3.Connection]:
@@ -83,24 +116,58 @@ class CallBudget:
         if self.used_today() + calls > self.limit:
             raise CallRefusedError("daily_limit")
 
-    def reserve(self) -> tuple[int, float]:
+    @staticmethod
+    def _earliest_start(conn: sqlite3.Connection, calls: int, tokens: int) -> float:
+        """When this many calls and tokens fit into the last 60 seconds.
+
+        Never earlier than a place that is already taken, so a new call cannot
+        land inside a minute that was checked before.
+        """
+        start = time.time()
+        recent = conn.execute(
+            "SELECT start_at, COALESCE(total_tokens, reserved_tokens, 0) FROM groq_calls "
+            "WHERE start_at > ? ORDER BY start_at",
+            (start - WINDOW_SECONDS,),
+        ).fetchall()
+        if recent:
+            start = max(start, recent[-1][0])
+        while recent and (
+            len(recent) + calls > CALLS_PER_WINDOW
+            or sum(used for _, used in recent) + tokens > TOKENS_PER_WINDOW
+        ):
+            oldest, _ = recent.pop(0)
+            start = max(start, oldest + WINDOW_SECONDS)
+        return start
+
+    def wait_for_room(self, calls: int, tokens: int) -> None:
+        """Sleep until this many calls should fit. For evals, so that replies are timed fairly."""
+        with self._open() as conn:
+            start_at = self._earliest_start(conn, calls, tokens)
+        time.sleep(max(0.0, start_at - time.time()))
+
+    def reserve(self, tokens: int = 0) -> tuple[int, float]:
         """Take the next free place. Returns its ID and the time when the call may start."""
+        if tokens > TOKENS_PER_WINDOW:
+            raise CallRefusedError("too_large")  # it would never fit
         with self._open() as conn:
             if self._count(conn) >= self.limit:
                 raise CallRefusedError("daily_limit")
-            last = conn.execute("SELECT MAX(start_at) FROM groq_calls").fetchone()[0]
-            start_at = max(time.time(), (last or 0.0) + MIN_SECONDS_BETWEEN_CALLS)
+            start_at = self._earliest_start(conn, 1, tokens)
             deadline = _deadline.get()
             if deadline is not None and start_at > deadline:
                 raise CallRefusedError("too_busy")
-            cursor = conn.execute("INSERT INTO groq_calls (start_at) VALUES (?)", (start_at,))
+            cursor = conn.execute(
+                "INSERT INTO groq_calls (start_at, reserved_tokens) VALUES (?, ?)", (start_at, tokens)
+            )
             return int(cursor.lastrowid), start_at
 
     def before_request(self, request: httpx.Request) -> None:
         """httpx hook: reserve a place, then wait for it without blocking the database."""
-        call_id, start_at = self.reserve()
+        call_id, start_at = self.reserve(estimate_request_tokens(request))
         request.extensions["groq_call_id"] = call_id
-        time.sleep(max(0.0, start_at - time.time()))
+        wait = max(0.0, start_at - time.time())
+        self.waited_seconds += wait
+        time.sleep(wait)
 
     def after_response(self, response: httpx.Response) -> None:
         """httpx hook: record the status and token count."""

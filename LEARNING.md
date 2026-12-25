@@ -666,3 +666,32 @@ Check failures, reported and not fixed:
 1. **How does the API know who the customer is?** From a signed cookie, never from the message or the request body. A changed cookie fails the signature check and gets 401.
 2. **What happens if Langfuse is down?** Nothing the customer can see. Traces are sent in the background, and every tracing call catches its own errors. Tests use a failing exporter and a broken client.
 3. **How do two programs share one call limit safely?** Both reserve a place in the same SQLite file with `BEGIN IMMEDIATE`, which lets only one writer in at a time. Counting and saving happen in the same transaction.
+
+---
+
+## Phase 6, Part 1: Faster replies with a rolling limit
+
+### What we built
+- `app/llm/call_budget.py`: the fixed 7-second gap is gone. In any 60 seconds, at most **8 calls and 7,000 tokens** may start. The shared counter and the stop at 95 calls in 24 hours stay the same.
+
+### Key concepts
+- **Fixed gap vs rolling window:** a gap makes every call wait, even when nobody else is calling. A rolling window looks at the last 60 seconds, so short bursts start at once.
+- **Reserve, then correct:** the real token count is known only after the reply. So a call first reserves an estimate (prompt, schema and the longest allowed reply), and the real number replaces it.
+
+### Design decisions
+- **Our limits (8 and 7,000) are below Groq's (10 and 8,000),** because clocks and network delays are not exact.
+- **A new call never gets a place before one that is already taken.** Otherwise it could land inside a minute that was checked earlier.
+- **A failed call keeps its estimate,** because we do not know what Groq counted.
+- **Older counter files get the new column automatically,** so today's count is not lost.
+
+### Checks
+- Two real Python processes make 30 reservations at the same moment in one file. The test then checks every 60-second window.
+
+### Known limitations
+- After 8 quick calls, the next one may wait up to 60 seconds. If that is later than 45 seconds after the message arrived, the customer is asked to try again later. The old gap never made one person wait that long.
+- The estimate is higher than the real use, so many calls at the same moment can wait a little longer than needed.
+
+### Interview questions
+1. **Why not only count calls?** Groq also limits tokens per minute. A few long messages could break that limit with less than 8 calls.
+2. **How do you limit tokens before you know how many a call uses?** Reserve a careful maximum first, then replace it with the real number from the reply.
+3. **How do you know two processes respect one limit?** Each reservation is one SQLite write transaction, and a test with two real processes checks every window.

@@ -8,23 +8,18 @@ import json
 import math
 import re
 import unicodedata
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 
 from groq import Groq
 from pydantic import BaseModel, ConfigDict
 
+from app.llm.call_budget import CHARS_PER_TOKEN, CUSTOMER_BYTES_PER_TOKEN
 from app.llm.structured import ask_structured
 from app.rag.retrieve import PolicyResult
 
 MAX_CALL_TOKENS: int = 900        # prompt plus reply, for one call
 MAX_COMPLETION_TOKENS: int = 250  # includes the model's hidden reasoning
 MAX_ANSWER_CHARS: int = 600
-
-# Real classifier calls used about 4.7 characters per token, counting the schema and
-# Groq's own message wrapping. 4 is a careful estimate for our English text. Customer
-# text can be anything, so it counts as 1 token per 2 bytes.
-CHARS_PER_TOKEN: float = 4.0
-CUSTOMER_BYTES_PER_TOKEN: float = 2.0
 
 SYSTEM_PROMPT: str = """\
 You answer questions for an online shop's customers, using only the policy excerpts below.
@@ -58,6 +53,7 @@ class PolicyAnswer:
     text: str = ""
     sources: tuple[PolicyResult, ...] = ()
     problem: str | None = None  # "policy_not_answerable" or "policy_check_failed"
+    refused_text: str = field(default="", compare=False)  # for evals only: never show or save it
 
 
 # --- Token budget --------------------------------------------------------------
@@ -149,6 +145,6 @@ def answer_from_policies(
     if not reply.answerable:
         return PolicyAnswer(problem="policy_not_answerable")
     if not reply_is_supported(reply, sent):
-        return PolicyAnswer(problem="policy_check_failed")
+        return PolicyAnswer(problem="policy_check_failed", refused_text=reply.answer)
     used = tuple(result for result in sent if result.chunk_id in reply.source_ids)
     return PolicyAnswer(text=reply.answer.strip(), sources=used)

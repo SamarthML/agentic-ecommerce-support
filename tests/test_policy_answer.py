@@ -66,7 +66,9 @@ def test_supported_answer_is_returned_with_its_source() -> None:
 ], ids=["unknown source", "one unknown source", "no source", "wrong number", "number as a word",
         "number from another source", "empty", "too long"])
 def test_unsupported_answers_are_refused(bad: dict) -> None:
-    assert ask(bad) == PolicyAnswer(problem="policy_check_failed")
+    refused = ask(bad)
+    assert refused == PolicyAnswer(problem="policy_check_failed")
+    assert refused.text == "" and refused.refused_text == bad["answer"]  # kept only for evals
 
 
 def test_not_answerable() -> None:

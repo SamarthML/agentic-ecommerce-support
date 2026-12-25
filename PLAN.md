@@ -127,7 +127,7 @@ Finish and commit each phase before starting the next. Each one ends with someth
 - [x] `POST /chat`, `GET /approvals`, `POST /approvals/{thread_id}`, `GET /health`, and a demo sign-in
 - [x] Signed session cookie, admin token, one request at a time per chat
 - [x] Langfuse tracing on every message, tagged with intent and grouped by thread ID. Refund decisions made in the terminal are not traced.
-- [x] One Groq call counter for the website, terminal and evals: at most 95 in 24 hours, 7 seconds apart
+- [x] One Groq call counter for the website, terminal and evals: at most 95 in 24 hours, and at most 8 calls and 7,000 tokens in any 60 seconds
 - [x] Handling for rate limits, and no Groq call starts later than 45 seconds after a message. This is not a full time limit: a slow last call can still finish after it.
 - [x] **Done when:** one refund conversation is visible end to end in Langfuse. Checked by reading the traces back through Langfuse's API.
 

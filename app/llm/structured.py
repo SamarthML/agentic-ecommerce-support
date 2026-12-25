@@ -11,8 +11,10 @@ from app.tracing import current_span, step
 
 OUTPUT_ATTEMPTS: int = 2  # the first try, plus one retry for invalid output
 
-# daily_limit and too_busy come from our own counter, rate_limit comes from Groq.
-FailureReason = Literal["rate_limit", "daily_limit", "too_busy", "api_error", "invalid_output"]
+# daily_limit, too_busy and too_large come from our own counter, rate_limit comes from Groq.
+FailureReason = Literal[
+    "rate_limit", "daily_limit", "too_busy", "too_large", "api_error", "invalid_output"
+]
 TRY_AGAIN_LATER_REASONS: frozenset[str] = frozenset({"rate_limit", "daily_limit", "too_busy"})
 Reply = TypeVar("Reply", bound=BaseModel)
 
