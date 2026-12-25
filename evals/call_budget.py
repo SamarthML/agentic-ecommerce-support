@@ -14,7 +14,7 @@ import httpx
 from groq import DefaultHttpxClient
 
 from app.llm.client import MAX_RETRIES
-from app.llm.intent import OUTPUT_ATTEMPTS
+from app.llm.structured import OUTPUT_ATTEMPTS
 
 CALL_LOG: Path = Path(__file__).resolve().parent / "results" / "groq_calls.jsonl"
 MIN_SECONDS_BETWEEN_CALLS: float = 7.0

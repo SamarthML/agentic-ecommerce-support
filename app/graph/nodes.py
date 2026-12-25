@@ -8,6 +8,7 @@ build.py then sends the conversation to create_handoff.
 import logging
 import re
 from collections.abc import Callable
+from dataclasses import asdict
 from functools import wraps
 from typing import Any
 
@@ -17,6 +18,7 @@ from app.db.connection import open_db
 from app.graph import replies
 from app.graph.state import AgentContext, AgentState
 from app.llm.intent import IntentClassifierError
+from app.rag.retrieve import PolicyResult
 from app.tools.handoff import build_summary, save_handoff
 from app.tools.orders import Order, get_order, list_recent_orders
 
@@ -86,6 +88,7 @@ def begin_turn(state: AgentState) -> Update:
         "intent": None,
         "order_id": None,
         "order": None,
+        "retrieved_docs": [],
         "handoff_reason": None,
         "reply": None,
     }
@@ -135,6 +138,23 @@ def order_status(state: AgentState, runtime: Runtime[AgentContext]) -> Update:
     if order is None:  # missing, or another customer's: the reply is the same
         return say(replies.ORDER_NOT_FOUND) | {"awaiting_order_for": "order_status"}
     return say(replies.order_status_reply(order)) | {"order": order_to_dict(order)}
+
+
+@handoff_on_error
+def retrieve_policy(state: AgentState, runtime: Runtime[AgentContext]) -> Update:
+    results = runtime.context.search(state["user_message"])
+    if not results:
+        return {"handoff_reason": "policy_not_found"}
+    return {"retrieved_docs": [asdict(result) for result in results]}
+
+
+@handoff_on_error
+def answer_policy(state: AgentState, runtime: Runtime[AgentContext]) -> Update:
+    results = [PolicyResult(**doc) for doc in state["retrieved_docs"]]
+    answer = runtime.context.answer_policy(state["user_message"], results)
+    if answer.problem:
+        return {"handoff_reason": answer.problem}
+    return say(replies.policy_reply(answer.text, answer.sources))
 
 
 def ask_clarification(state: AgentState) -> Update:

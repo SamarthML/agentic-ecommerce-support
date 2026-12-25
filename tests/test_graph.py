@@ -8,10 +8,10 @@ import pytest
 
 from app.db.seed import seed_database
 from app.graph import replies
-from app.graph.build import build_graph, open_checkpointer
+from app.graph.build import open_checkpointer
 from app.graph.service import SupportChat
 from app.llm.intent import IntentClassifierError
-from tests.support import TODAY, FakeClassifier, intent, rows
+from tests.support import TODAY, FakeClassifier, intent, make_chat, rows
 
 ANSWERS = {
     "Where is order 1042?": intent("order_status", 1042),
@@ -47,7 +47,7 @@ def classifier() -> FakeClassifier:
 @pytest.fixture
 def chat(db_path: Path, tmp_path: Path, classifier: FakeClassifier) -> Iterator[SupportChat]:
     with open_checkpointer(tmp_path / "checkpoints.db") as saver:
-        yield SupportChat(build_graph(saver), db_path, classifier, today=lambda: TODAY)
+        yield make_chat(saver, db_path, classifier)
 
 
 def state_of(chat: SupportChat, thread_id: str = "t") -> dict:

@@ -23,6 +23,7 @@ DEFAULT_CHECKPOINT_PATH: Path = PROJECT_ROOT / "data" / "checkpoints.db"
 
 NODE_FOR_INTENT: dict[str, str] = {
     "order_status": "order_status",
+    "policy_question": "retrieve_policy",
     "out_of_scope": "out_of_scope",
     "unclear": "ask_clarification",
 }
@@ -35,6 +36,10 @@ def after_classify(state: AgentState) -> str:
     return NODE_FOR_INTENT.get(state["intent"], "create_handoff")
 
 
+def after_retrieve(state: AgentState) -> str:
+    return "create_handoff" if state.get("handoff_reason") else "answer_policy"
+
+
 def handoff_or_end(state: AgentState) -> str:
     return "create_handoff" if state.get("handoff_reason") else END
 
@@ -44,6 +49,8 @@ def build_graph(checkpointer: BaseCheckpointSaver) -> CompiledStateGraph:
     graph.add_node("begin_turn", nodes.begin_turn)
     graph.add_node("classify", nodes.classify)
     graph.add_node("order_status", nodes.order_status)
+    graph.add_node("retrieve_policy", nodes.retrieve_policy)
+    graph.add_node("answer_policy", nodes.answer_policy)
     graph.add_node("ask_clarification", nodes.ask_clarification)
     graph.add_node("out_of_scope", nodes.out_of_scope)
     graph.add_node("create_handoff", nodes.create_handoff)
@@ -54,6 +61,10 @@ def build_graph(checkpointer: BaseCheckpointSaver) -> CompiledStateGraph:
         "classify", after_classify, [*NODE_FOR_INTENT.values(), "create_handoff"]
     )
     graph.add_conditional_edges("order_status", handoff_or_end, ["create_handoff", END])
+    graph.add_conditional_edges(
+        "retrieve_policy", after_retrieve, ["answer_policy", "create_handoff"]
+    )
+    graph.add_conditional_edges("answer_policy", handoff_or_end, ["create_handoff", END])
     graph.add_edge("ask_clarification", END)
     graph.add_edge("out_of_scope", END)
     graph.add_edge("create_handoff", END)

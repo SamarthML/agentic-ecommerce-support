@@ -2,6 +2,7 @@
 
 from datetime import date
 
+from app.rag.retrieve import PolicyResult
 from app.tools.orders import Order
 
 ASK_CLARIFICATION: str = (
@@ -23,9 +24,13 @@ HANDOFF_FAILED: str = (
 SOMETHING_WENT_WRONG: str = "Sorry, something went wrong. Please try again later."
 
 HANDOFF_ENDING: str = "I have passed this conversation to our support team, and a person will review it."
+NOT_COVERED: str = "Our shop policies do not cover this question."
 HANDOFF_OPENINGS: dict[str, str] = {
     "customer_asked": "Of course.",
     "still_unclear": "Sorry, I still don't understand what you need.",
+    "policy_not_found": NOT_COVERED,
+    "policy_not_answerable": NOT_COVERED,
+    "policy_check_failed": NOT_COVERED,
 }
 DEFAULT_HANDOFF_OPENING: str = "Sorry, I could not complete this myself."
 
@@ -63,6 +68,11 @@ def order_status_reply(order: Order) -> str:
     if order.status == "cancelled":
         return f"{title} was cancelled and will not be delivered."
     return f"The status of {title} is {order.status}."
+
+
+def policy_reply(text: str, sources: tuple[PolicyResult, ...]) -> str:
+    names = ", ".join(f"{source.source} ({source.heading})" for source in sources)
+    return f"{text}\n\nSource: {names}"
 
 
 def ask_for_order_number(orders: list[Order]) -> str:

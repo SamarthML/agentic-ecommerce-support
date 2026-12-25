@@ -11,6 +11,8 @@ from langgraph.graph.state import CompiledStateGraph
 from app.graph import replies
 from app.graph.state import AgentContext
 from app.llm.intent import MAX_MESSAGE_CHARS, IntentResult
+from app.llm.policy_answer import PolicyAnswer
+from app.rag.retrieve import PolicyResult
 
 logger = logging.getLogger(__name__)
 
@@ -23,6 +25,8 @@ class SupportChat:
     graph: CompiledStateGraph
     db_path: Path
     classify: Callable[[str], IntentResult]
+    search: Callable[[str], list[PolicyResult]]
+    answer_policy: Callable[[str, list[PolicyResult]], PolicyAnswer]
     today: Callable[[], date] = date.today
 
     def send(self, customer_id: int, thread_id: str, message: str) -> str:
@@ -39,6 +43,8 @@ class SupportChat:
             today=self.today(),
             db_path=self.db_path,
             classify=self.classify,
+            search=self.search,
+            answer_policy=self.answer_policy,
         )
         try:
             result = self.graph.invoke(

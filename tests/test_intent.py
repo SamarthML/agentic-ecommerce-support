@@ -5,15 +5,11 @@ SDK's own retries and errors are tested too, not just our code around them.
 """
 
 import inspect
-import json
 
 import httpx
 import pytest
-from groq import DefaultHttpxClient, Groq
-from pydantic import SecretStr
 
-from app.config import Settings
-from app.llm.client import MAX_RETRIES, TIMEOUT_SECONDS, make_groq_client
+from app.llm.client import MAX_RETRIES, TIMEOUT_SECONDS
 from app.llm.intent import (
     MAX_MESSAGE_CHARS,
     SYSTEM_PROMPT,
@@ -22,49 +18,9 @@ from app.llm.intent import (
     classify_intent,
     number_appears_in,
 )
-
-FAKE_KEY = "fake-key-for-tests"
-Reply = httpx.Response | Exception
-
-
-def answer(content: object, finish_reason: str = "stop") -> httpx.Response:
-    """A normal Groq reply. A dict is sent as JSON text, a string as it is."""
-    text = content if isinstance(content, str) else json.dumps(content)
-    return httpx.Response(200, json={
-        "id": "x", "object": "chat.completion", "created": 0, "model": "m",
-        "choices": [{"index": 0, "finish_reason": finish_reason,
-                     "message": {"role": "assistant", "content": text}}],
-    })
-
-
-def failure(status: int, code: str = "some_code") -> httpx.Response:
-    return httpx.Response(status, json={"error": {"message": "problem", "code": code}})
-
+from tests.support import FAKE_KEY, FakeGroqServer, answer, failure
 
 GOOD = {"intent": "order_status", "order_id": 1042}
-
-
-class FakeGroqServer:
-    """Returns the given replies in order and remembers each request."""
-
-    def __init__(self, *replies: Reply) -> None:
-        self.replies = list(replies)
-        self.requests: list[httpx.Request] = []
-
-    def handle(self, request: httpx.Request) -> httpx.Response:
-        self.requests.append(request)
-        reply = self.replies.pop(0)
-        if isinstance(reply, Exception):
-            raise reply
-        return reply
-
-    def client(self) -> Groq:
-        settings = Settings(groq_api_key=SecretStr(FAKE_KEY), groq_model="m")
-        http_client = DefaultHttpxClient(transport=httpx.MockTransport(self.handle))
-        return make_groq_client(settings, http_client)
-
-    def body(self) -> dict:
-        return json.loads(self.requests[0].content)
 
 
 @pytest.fixture(autouse=True)

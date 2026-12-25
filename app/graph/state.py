@@ -15,6 +15,8 @@ from pathlib import Path
 from typing import Annotated, Any, TypedDict
 
 from app.llm.intent import IntentResult
+from app.llm.policy_answer import PolicyAnswer
+from app.rag.retrieve import PolicyResult
 
 
 class AgentState(TypedDict, total=False):
@@ -32,6 +34,7 @@ class AgentState(TypedDict, total=False):
     intent: str | None
     order_id: int | None            # as the customer wrote it: not proof of ownership
     order: dict[str, Any] | None    # only ever an order that belongs to this customer
+    retrieved_docs: list[dict[str, Any]]  # policy chunks found for this question
     handoff_reason: str | None
     reply: str | None
 
@@ -43,3 +46,5 @@ class AgentContext:
     today: date
     db_path: Path
     classify: Callable[[str], IntentResult]
+    search: Callable[[str], list[PolicyResult]]
+    answer_policy: Callable[[str, list[PolicyResult]], PolicyAnswer]

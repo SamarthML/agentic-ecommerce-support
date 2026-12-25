@@ -516,3 +516,32 @@ Check failures, reported and not fixed:
 1. **Why are state and context separate?** State is saved and influenced by messages. Context comes from trusted code on every run, so identity cannot be changed by a prompt.
 2. **How do you stop old data leaking between turns?** The first node resets every per-turn field. Only three fields carry over on purpose, and a test checks it.
 3. **What happens when the LLM is down?** The classifier raises a typed error, the graph saves a handoff, and the customer sees no technical details.
+
+---
+
+## Phase 3, Step 3: Policy answers
+
+### What we built
+- `app/llm/structured.py`: one Groq call with a strict schema. The classifier and the policy answer both use it.
+- `app/llm/policy_answer.py`: builds the prompt inside a token budget, calls Groq, and checks the reply.
+- Two nodes: `retrieve_policy` (search) and `answer_policy` (LLM plus checks).
+
+### Key concepts
+- **Grounding:** the model may use only the text we send. A prompt asks for this, but code checks what it can.
+- **Checks in code:** every `source_id` must be a chunk we sent, and every number in the answer must appear in the cited chunks. "Thirty" counts as 30.
+- **Token budget:** estimated prompt plus 250 reply tokens stays under 900. The lowest-ranked chunks are left out when they do not fit.
+
+### Design decisions
+- **The policy text goes in the system message, the question in the user message,** so customer text never looks like policy text.
+- **Failed checks look the same to the customer as "not covered",** but the handoff stores a different reason: `policy_not_found`, `policy_not_answerable` or `policy_check_failed`.
+- **Token counts are estimates:** 4 characters per token for our text (earlier real calls measured about 4.7), and 2 bytes per token for customer text. Groq's exact tokenizer is not installed.
+
+### Known limitations
+- The number check cannot catch a wrong claim without a number, or a right number with the wrong meaning ("30 weeks").
+- An answer that repeats a number from the question ("45 days is too late") is refused and handed off. This is safe, but sometimes unnecessary.
+- Answer quality with the real model has not been tested.
+
+### Interview questions
+1. **How do you reduce hallucinated policy answers?** Retrieval with a cutoff, a strict schema with an `answerable` flag, and code checks on sources and numbers. Anything that fails goes to a person.
+2. **Why check numbers specifically?** In policies the costly mistakes are numbers, such as 30 or 60 days, and code can compare them exactly.
+3. **What is still unprotected?** Wrong statements without numbers. That needs an evaluation set, or a second model as a judge.

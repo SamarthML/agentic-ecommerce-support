@@ -7,12 +7,12 @@ label and one number. It never receives or returns customer_id (design rule 2).
 import re
 from typing import Literal
 
-import groq
 from groq import Groq
-from pydantic import BaseModel, ConfigDict, ValidationError
+from pydantic import BaseModel, ConfigDict
+
+from app.llm.structured import FailureReason, GroqCallError, ask_structured
 
 MAX_MESSAGE_CHARS: int = 2000
-OUTPUT_ATTEMPTS: int = 2  # the first try, plus one retry for invalid output
 
 # Reasoning tokens are generated before the JSON and may use up this limit, so it
 # is much larger than the JSON itself (about 20 tokens).
@@ -62,19 +62,12 @@ class IntentResult(BaseModel):
     order_id: int | None  # no default: the model must always send it, even as null
 
 
-FailureReason = Literal["rate_limit", "api_error", "invalid_output"]
-
-
 class IntentClassifierError(RuntimeError):
     """Classification failed after all retries. The graph should hand off to a person."""
 
     def __init__(self, reason: FailureReason, detail: str) -> None:
         super().__init__(f"Intent classification failed ({reason}): {detail}")
         self.reason = reason
-
-
-class _InvalidOutputError(Exception):
-    """The model answered, but the answer is unusable. Internal: triggers one retry."""
 
 
 def number_appears_in(number: int, message: str) -> bool:
@@ -93,51 +86,6 @@ def _validate_message(message: object) -> str:
     return text
 
 
-def _is_invalid_json_error(error: groq.BadRequestError) -> bool:
-    """True if Groq returned a 400 because the model's JSON was bad, not because our request was."""
-    body = error.body if isinstance(error.body, dict) else {}
-    details = body.get("error", body)
-    return isinstance(details, dict) and details.get("code") == "json_validate_failed"
-
-
-def _ask_model(client: Groq, model: str, text: str, max_completion_tokens: int) -> IntentResult:
-    """Make one classification call. Raise _InvalidOutputError if the answer is unusable."""
-    try:
-        response = client.chat.completions.create(
-            model=model,
-            messages=[
-                {"role": "system", "content": SYSTEM_PROMPT},
-                {"role": "user", "content": text},
-            ],
-            temperature=0,
-            reasoning_effort="low",
-            include_reasoning=False,
-            max_completion_tokens=max_completion_tokens,
-            response_format={
-                "type": "json_schema",
-                "json_schema": {
-                    "name": "intent_result",
-                    "strict": True,
-                    "schema": IntentResult.model_json_schema(),
-                },
-            },
-        )
-    except groq.BadRequestError as error:
-        if _is_invalid_json_error(error):
-            raise _InvalidOutputError("Groq rejected the model's JSON") from error
-        raise
-
-    if not response.choices:
-        raise _InvalidOutputError("the reply has no choices")
-    choice = response.choices[0]
-    if choice.finish_reason != "stop":
-        raise _InvalidOutputError(f"the reply was cut off (finish_reason={choice.finish_reason})")
-    try:
-        return IntentResult.model_validate_json(choice.message.content or "")
-    except ValidationError as error:
-        raise _InvalidOutputError("the reply does not match the schema") from error
-
-
 def classify_intent(
     client: Groq,
     model: str,
@@ -152,21 +100,19 @@ def classify_intent(
     IntentClassifierError if Groq fails or the output is invalid twice.
     """
     text = _validate_message(message)
-    problem = ""
-    for _ in range(OUTPUT_ATTEMPTS):
-        try:
-            result = _ask_model(client, model, text, max_completion_tokens)
-        except _InvalidOutputError as error:
-            problem = str(error)
-            continue
-        except groq.RateLimitError as error:
-            raise IntentClassifierError("rate_limit", "Groq rate limit reached") from error
-        except groq.APIStatusError as error:
-            raise IntentClassifierError("api_error", f"HTTP {error.status_code}") from error
-        except groq.APIError as error:  # timeouts and connection errors
-            raise IntentClassifierError("api_error", type(error).__name__) from error
+    try:
+        result = ask_structured(
+            client,
+            model,
+            system=SYSTEM_PROMPT,
+            user=text,
+            reply_type=IntentResult,
+            schema_name="intent_result",
+            max_completion_tokens=max_completion_tokens,
+        )
+    except GroqCallError as error:
+        raise IntentClassifierError(error.reason, error.detail) from error
 
-        if result.order_id is not None and not number_appears_in(result.order_id, text):
-            return IntentResult(intent=result.intent, order_id=None)
-        return result
-    raise IntentClassifierError("invalid_output", f"{problem}, {OUTPUT_ATTEMPTS} times")
+    if result.order_id is not None and not number_appears_in(result.order_id, text):
+        return IntentResult(intent=result.intent, order_id=None)
+    return result
