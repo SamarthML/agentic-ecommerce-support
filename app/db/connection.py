@@ -5,6 +5,8 @@ Opening every connection through get_connection() makes sure we never forget.
 """
 
 import sqlite3
+from collections.abc import Iterator
+from contextlib import contextmanager
 from pathlib import Path
 
 # Project root is two folders up from this file: app/db/connection.py -> project root.
@@ -22,3 +24,13 @@ def get_connection(db_path: Path = DEFAULT_DB_PATH) -> sqlite3.Connection:
     connection.row_factory = sqlite3.Row
     connection.execute("PRAGMA foreign_keys = ON;")
     return connection
+
+
+@contextmanager
+def open_db(db_path: Path) -> Iterator[sqlite3.Connection]:
+    """Use as `with open_db(path) as conn:`. The connection is always closed."""
+    connection = get_connection(db_path)
+    try:
+        yield connection
+    finally:
+        connection.close()

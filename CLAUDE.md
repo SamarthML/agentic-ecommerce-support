@@ -1,27 +1,15 @@
 # Rules for Claude Code
 
-Read PLAN.md for the project plan. I am building this to learn it fully and explain it in interviews. My understanding matters more than speed.
+Read PLAN.md for the project plan. I am building this to learn it fully and explain it in interviews. Build fast now; I study LEARNING.md afterwards.
 
-## How to work
+## How to work: fast build mode
 
-1. Do only the step I ask for. Never start the next step or phase on your own.
-2. **Before coding**, explain in simple English:
-   - what we are building and why it is needed
-   - which files you will create or change
-   - any new concept, with a small example
-   - the main alternative, and why we are not using it
-
-   Then wait for me to say "go".
-3. Keep each step small: about 1 to 3 files.
-4. **After coding**, explain:
-   - what each file does, and each function's input, output and purpose
-   - how the data flows through the code
-   - what would break if the important parts were removed
-   - the command to run it myself, and the output I should expect
-5. Run the tests and show me the real output. Never claim something works without running it.
-6. Add the step to LEARNING.md: what we built, key concepts, design decisions, problems we hit, and 3 interview questions with short answers.
-7. End with 3 questions to check my understanding. Wait for my answers and correct me honestly.
-8. Suggest a commit message. I will make the commit myself.
+1. Build what I ask for without waiting for "go". No long explanations and no quiz questions.
+2. Make sensible decisions yourself, and record them briefly in LEARNING.md so I can study them later: what we built, key concepts, decisions, problems, limitations and 3 interview questions with short answers.
+3. Stop only for a security risk, a paid service, or a failure you cannot fix.
+4. After each part, run all tests and show the real output. Never claim something works without running it.
+5. Commit locally after each part. Never push.
+6. Never open or print .env. Make no real Groq calls unless I ask; use fakes in tests.
 
 ## Code rules
 

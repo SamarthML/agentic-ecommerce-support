@@ -13,6 +13,10 @@ __pycache__/
 
 # Local SQLite database (recreate it with: python -m app.db.init_db)
 data/*.db
+data/*.db-*
+
+# Technical errors from the terminal chat
+data/*.log
 
 # Local vector index (rebuild it with: python -m app.rag.ingest)
 data/chroma/

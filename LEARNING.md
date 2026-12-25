@@ -485,3 +485,34 @@ Check failures, reported and not fixed:
    Strict mode controls the shape, not the truth, and replies can still be cut off. Pydantic checks the shape in our own code, a separate check confirms that the order number is in the message, and the evaluation measures whether the intent is right.
 3. **Why use separate development and check messages?**
    I changed the prompt until the development set passed, so that score is biased. The check set was run once, after the prompt was final, and its failures were reported without fixing them.
+
+---
+
+## Phase 3, Step 2: The LangGraph agent (routing, order status, handoff)
+
+### What we built
+- `app/graph/state.py`: `AgentState` (saved after every step) and `AgentContext` (trusted, never saved).
+- `app/graph/nodes.py`: one function per step. `app/graph/build.py` connects them. `app/graph/replies.py` holds every reply written by code.
+- `app/graph/service.py`: `SupportChat.send(customer_id, thread_id, message)`, the only way into the graph.
+- `app/tools/handoff.py`: saves a handoff with a summary built by code.
+
+### Key concepts
+- **Node:** a function that reads the state and returns only the fields that change. **Conditional edge:** a function that picks the next node.
+- **Reducer:** `messages` uses `operator.add`, so new messages are appended. Every other field is replaced.
+- **Checkpointer:** saves the state after each step under a `thread_id`, so the next message continues the same conversation.
+- **Runtime context:** values our code passes in for each run. `customer_id` is here, so no message or LLM output can change it.
+
+### Design decisions
+- **`begin_turn` clears the order, intent and reply.** Without it, a checkpointed order from the last turn could appear in the next answer.
+- **A number alone continues the waiting request without an LLM call.** It is cheaper and cannot be misread. Any other clear message drops the waiting request.
+- **"Not found" is one constant** for missing orders and other customers' orders, so replies never reveal which IDs exist.
+- **A decorator turns any node error into a handoff.** Only the error type is logged. If saving the handoff also fails, the reply does not promise a person.
+- **A handoff links an order only after `get_order` confirmed it.** Otherwise the summary says "mentioned, not confirmed as theirs".
+
+### Problems we hit
+- A 20-digit order number crashed the run: checkpoints cannot store integers over 64 bits. It is now limited before it enters the state, and is simply not found.
+
+### Interview questions
+1. **Why are state and context separate?** State is saved and influenced by messages. Context comes from trusted code on every run, so identity cannot be changed by a prompt.
+2. **How do you stop old data leaking between turns?** The first node resets every per-turn field. Only three fields carry over on purpose, and a test checks it.
+3. **What happens when the LLM is down?** The classifier raises a typed error, the graph saves a handoff, and the customer sees no technical details.
