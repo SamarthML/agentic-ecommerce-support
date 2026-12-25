@@ -761,10 +761,16 @@ Check failures, reported and not fixed:
 - **CI has no secrets and only read access.** It skips the tests that need Groq or the embedding model.
 
 ### Known limitations
-- **Docker is untested:** the Docker engine was not running here. The files are checked only by text tests and by running the same start commands outside Docker.
+- **No chat message was sent in Docker.** The build, pages, index and user were checked, but not a Groq call from inside the container.
 - **The CI workflow has not run on GitHub yet.** Its test command was run on Windows, in a clean copy without `.env` and without network access. GitHub uses Linux.
 - The container has its own call counter. Together with the app outside Docker, it could pass 95 calls a day. Groq's own limit would then refuse, and the app handles that.
 - `requirements.txt` also installs pytest in the image.
+
+### Problems we hit
+- **The first Docker build failed** at 26% of the 79 MB embedding model. Chroma's own download gives up on a slow connection and always starts again from zero.
+- **The fix:** a separate build stage uses `curl`, which continues partial files. A BuildKit **cache mount** is a folder that survives a failed build, so the downloaded part is kept. The URL and SHA256 are read from the installed chromadb, so they always match its version.
+- **A multi-stage build** copies only the finished model into the final image. `curl` and the archive stay behind.
+- **How we know it works:** the full download took 10 minutes at about 134 kB/s. In a second test, a file cut 3 MB short continued from byte 80,178,821 and passed the SHA256 check. The final stage loads the model with the network turned off, and a code change rebuilds in seconds.
 
 ### Interview questions
 1. **Why does the app listen on 0.0.0.0 in Docker, and is that safe?** Otherwise the published port cannot reach it. It stays private because compose publishes the port only on the host's 127.0.0.1.

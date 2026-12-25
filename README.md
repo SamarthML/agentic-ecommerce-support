@@ -120,7 +120,11 @@ python -m app.cli refunds approve 1 --by Dana
 docker compose up --build
 ```
 
-This also needs the `.env` file. The port is open on this computer only, and `.env` is not copied into the image. **The Docker setup has not been built or run yet.**
+This also needs the `.env` file. The port is open on this computer only, and `.env` is not copied into the image. The app runs as a normal user, not as root.
+
+The first build downloads a 79 MB embedding model, which took 10 minutes on a slow connection. If the build stops, run the same command again: the download continues where it stopped.
+
+The shop data stays in a Docker volume. `docker compose down` stops the app and keeps the data, and `docker compose down -v` deletes the data too.
 
 ## Tests
 

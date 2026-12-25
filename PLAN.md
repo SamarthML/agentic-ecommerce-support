@@ -145,7 +145,8 @@ Finish and commit each phase before starting the next. Each one ends with someth
 - [x] README with diagram. Evaluation results are marked "pending".
 - [ ] Add the three screenshots in `docs/images/`
 - [x] Dockerfile, compose file and GitHub Actions workflow
-- [ ] Build and run the Docker image (the Docker engine was not running when it was written), and see the workflow pass on GitHub
+- [x] Build and run the Docker image. Checked: health, chat page with customers, 22 policy chunks, non-root user, no `.env` in the image. No chat message was sent.
+- [ ] See the workflow pass on GitHub
 - [ ] Short demo recording
 - [ ] Check that no API keys are in git history, then push
 - [ ] Update the portfolio card: status, repo link, measured results only
