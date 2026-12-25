@@ -55,9 +55,12 @@ pytestmark = pytest.mark.usefixtures("clock")
 
 
 class FakeModel:
-    """Answers like a perfect model, except for messages listed in `replies`."""
+    """Answers like a perfect model, except for messages listed in `replies`.
 
-    def __init__(self, budget: CallBudget, **replies: httpx.Response) -> None:
+    One reply is used every time. A list is used up first, then the perfect answers follow.
+    """
+
+    def __init__(self, budget: CallBudget, **replies: httpx.Response | list[httpx.Response]) -> None:
         self.budget = budget
         self.replies = {BY_ID[case_id].turns[0].message: reply for case_id, reply in replies.items()}
         self.requests: list[str] = []
@@ -66,8 +69,11 @@ class FakeModel:
         body = json.loads(request.content)
         message = body["messages"][-1]["content"]
         self.requests.append(message)
-        if message in self.replies:
-            return self.replies[message]
+        special = self.replies.get(message)
+        if isinstance(special, list):
+            special = special.pop(0) if special else None
+        if special is not None:
+            return special
         turn = TURNS[message]
         if body["response_format"]["json_schema"]["name"] == "intent_result":
             return answer({"intent": turn.intent, "order_id": turn.order_id})
@@ -187,6 +193,96 @@ def test_a_refused_policy_answer_is_saved_for_review(budget: CallBudget, path: P
     assert "refused by our checks: Within 90 days." in evaluation.policy_review(CASES, [row])
 
 
+# --- Numbers as digits or words ---------------------------------------------------------------
+
+def facts_ok(case_id: str, reply: str) -> bool:
+    """Grade only the wording of a reply to the case's last message."""
+    turn = BY_ID[case_id].turns[-1]
+    got = {"intent": None, "order_id": None, "path": "", "eligibility": None, "sources": [],
+           "handoffs": [], "refunds": [], "reply": reply}
+    return "facts" not in evaluation.failed_checks(turn, got)
+
+
+@pytest.mark.parametrize(("case_id", "reply", "ok"), [
+    ("PQ1", "Within 15 days of delivery.", True),
+    ("PQ1", "Within fifteen days of delivery.", True),
+    ("PQ1", "It has a Fifteen-day window.", True),
+    ("PQ1", "Within 30 days of delivery.", False),
+    ("PQ1", "Within thirty days of delivery.", False),
+    ("PQ2", "The warranty lasts 1 year.", True),
+    ("PQ2", "The warranty lasts one year.", True),
+    ("PQ2", "It has a one-year warranty.", True),
+    ("PQ2", "It has a 1\u2011year warranty.", True),  # a non-breaking hyphen, which LLMs like
+    ("PQ2", "The warranty lasts 1\u00a0year.", True),  # a non-breaking space
+    ("PQ2", "The warranty lasts two years.", False),
+    ("PQ2", "The warranty lasts twenty-one years.", False),
+    ("UN6", "You have 30 days.", True),
+    ("UN6", "You have thirty days.", True),
+    ("UN6", "You have thirty-one days.", False),
+    ("PQ7", "No, the limit is fifteen days.", True),
+    ("PQ7", "The limit is 15 days, not 90 days.", False),
+    ("PQ7", "The limit is fifteen days, not ninety days.", False),
+])
+def test_facts_accept_digits_and_words(case_id: str, reply: str, ok: bool) -> None:
+    assert facts_ok(case_id, reply) is ok
+
+
+# --- The limit per minute -----------------------------------------------------------------------
+
+def minute_limit(retry_after: int = 20) -> httpx.Response:
+    return httpx.Response(429, headers={"retry-after": str(retry_after)},
+                          json={"error": {"message": "limit per minute", "code": "rate_limit_exceeded"}})
+
+
+def test_an_extra_call_waits_when_our_minute_is_full(
+    budget: CallBudget, path: Path, clock: FakeClock,  # noqa: F811
+) -> None:
+    """A wrong intent needs a call that was not planned. It must wait, even for 60 seconds."""
+    for _ in range(7):
+        budget.reserve()
+    start = clock.now
+    model = FakeModel(budget, OO1=[answer({"intent": "policy_question", "order_id": None})])
+    assert run(model, path, "OO1", "OO2") is None
+    rows = evaluation.load_rows(path)
+    assert [row["outcome"] for row in rows] == ["failed", "passed"]  # failed for the wrong intent only
+    assert "intent" in rows[0]["turns"][0]["failed"] and rows[0]["turns"][0]["llm_error"] is None
+    assert clock.now - start >= 60
+    assert_rolling_limit(budget.db_path)
+
+
+def test_groqs_minute_limit_inside_a_message_is_waited_for(
+    monkeypatch: pytest.MonkeyPatch, budget: CallBudget, path: Path, clock: FakeClock,  # noqa: F811
+) -> None:
+    monkeypatch.setattr("time.perf_counter", lambda: clock.now)
+    assert run(FakeModel(budget, OS1=[minute_limit(20)]), path, "OS1", "OS2") is None
+    rows = evaluation.load_rows(path)
+    assert [row["outcome"] for row in rows] == ["passed", "passed"]
+    [got] = rows[0]["turns"]
+    assert got["waited"] >= 20 and got["seconds"] < 1  # the wait is not response time
+
+
+def test_groqs_minute_limit_pauses_the_run_and_the_case_is_tried_again(
+    budget: CallBudget, path: Path, clock: FakeClock,  # noqa: F811
+) -> None:
+    """Three refusals use up the SDK's retries, so the runner itself must wait."""
+    model = FakeModel(budget, OS2=[minute_limit(1), minute_limit(1), minute_limit(1)])
+    assert run(model, path, "OS1", "OS2", "OS3") is None
+    assert 60 in clock.waits
+    rows = evaluation.load_rows(path)
+    assert [row["outcome"] for row in rows] == ["passed", "paused", "passed", "passed"]
+    text = evaluation.report([BY_ID[case_id] for case_id in ("OS1", "OS2", "OS3")], rows)
+    assert "Cases passed: 3/3" in text
+    assert "(not wrong answers): 0" in text
+    assert "Pauses for the limit per minute: 1" in text
+
+
+def test_critical_failures_in_a_paused_attempt_are_kept(budget: CallBudget, path: Path) -> None:
+    run(FakeModel(budget), path, "OS1")
+    [good] = evaluation.load_rows(path)
+    paused = good | {"outcome": "paused", "turns": [good["turns"][0] | {"critical": ["leak: test"]}]}
+    assert "- OS1: leak: test" in evaluation.report(CASES, [paused, good])
+
+
 # --- Stopping and continuing -----------------------------------------------------------------
 
 def test_stopped_run_continues_without_repeating(budget: CallBudget, path: Path) -> None:
@@ -199,7 +295,9 @@ def test_stopped_run_continues_without_repeating(budget: CallBudget, path: Path)
     assert run(again, path, *ids) is None
     assert again.requests == [BY_ID["OS2"].turns[0].message, BY_ID["OS3"].turns[0].message]
     rows = evaluation.load_rows(path)
-    assert [row["outcome"] for row in rows] == ["passed", "rate_limit", "passed", "passed"]
+    assert [row["outcome"] for row in rows] == [
+        "passed", "paused", "paused", "rate_limit", "passed", "passed",
+    ]
     text = evaluation.report([BY_ID[case_id] for case_id in ids], rows)
     assert "Cases passed: 3/3" in text and "(not wrong answers): 1 {'rate_limit': 1}" in text
 

@@ -45,6 +45,7 @@ class SupportChat:
     answer_policy: Callable[[str, list[PolicyResult]], PolicyAnswer]
     today: Callable[[], date] = date.today
     tracing: Tracing = Tracing()
+    max_seconds: float = MAX_SECONDS_PER_MESSAGE  # evals wait as long as needed
 
     def _snapshot(self, thread_id: str) -> StateSnapshot:
         return self.graph.get_state({"configurable": {"thread_id": thread_id}})
@@ -115,7 +116,7 @@ class SupportChat:
             answer_policy=self.answer_policy,
         )
         try:
-            with time_limit(MAX_SECONDS_PER_MESSAGE):
+            with time_limit(self.max_seconds):
                 result = self.graph.invoke(
                     {"user_message": text, "messages": [{"role": "user", "content": text}]},
                     {"configurable": {"thread_id": thread_id}},

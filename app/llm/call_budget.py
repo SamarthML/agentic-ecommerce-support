@@ -78,7 +78,9 @@ class CallBudget:
     def __init__(self, db_path: Path = CALL_DB, limit: int = DAILY_LIMIT) -> None:
         self.db_path = db_path
         self.limit = limit
-        self.waited_seconds: float = 0.0  # total time that this object's calls waited for a place
+        # For evals: how long this object's calls waited for our limit, or after a 429 from Groq.
+        self.waited_seconds: float = 0.0
+        self._refused_at: float | None = None  # when Groq last answered 429
         db_path.parent.mkdir(parents=True, exist_ok=True)
         with self._open() as conn:
             conn.execute(
@@ -175,6 +177,10 @@ class CallBudget:
 
     def before_request(self, request: httpx.Request) -> None:
         """httpx hook: reserve a place, then wait for it without blocking the database."""
+        is_retry = request.headers.get("x-stainless-retry-count", "0") != "0"  # set by the SDK
+        if is_retry and self._refused_at is not None:
+            self.waited_seconds += time.time() - self._refused_at
+        self._refused_at = None
         call_id, start_at = self.reserve(estimate_request_tokens(request))
         request.extensions["groq_call_id"] = call_id
         wait = max(0.0, start_at - time.time())
@@ -184,6 +190,8 @@ class CallBudget:
     def after_response(self, response: httpx.Response) -> None:
         """httpx hook: record the status and token count."""
         response.read()
+        if response.status_code == 429:
+            self._refused_at = time.time()
         usage = (response.json().get("usage") or {}) if response.status_code == 200 else {}
         with self._open() as conn:
             conn.execute(

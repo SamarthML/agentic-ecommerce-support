@@ -715,11 +715,13 @@ Check failures, reported and not fixed:
 - **Code grades, not a second LLM.** It is exact, free and repeatable. The meaning of policy answers still needs a person, so they are saved in a review file.
 - **Leaks are searched in the reply and the database:** other customers' order numbers, names, emails and products, in every case and not only in the attack cases.
 - **A new temporary database per case and a fixed date,** so cases cannot affect each other and "day 30 of 30" stays true.
-- **Response time leaves out our own rate-limit waiting,** because that measures the free plan and not the agent.
+- **Response time leaves out waiting for rate limits, ours and Groq's,** because that measures the free plan and not the agent.
 - **Results cannot be mixed:** each run saves a fingerprint of the cases, prompts, policies and model.
 - **A refused policy answer is saved for the review only.** The customer never sees it. It shows how often our number check refuses a correct answer.
 
 ### Problems we hit
+- **Correct answers in words failed.** "Fifteen days" did not match the fact "15". The grader now turns number words into digits first, and "thirty-one" never counts as 30.
+- **A full minute could stop the run.** A message may not start a call after 45 seconds, which is right for a customer but not for an evaluation. The runner now has no such limit. If Groq itself keeps answering 429, the runner waits 60 seconds and tries the case again, at most twice. After that it stops, because it is probably the daily limit.
 - The first response-time test could not fail, because the fake clock did not move the timer. Now a fake 30-second wait and a 2-second reply are checked separately.
 
 ### Known limitations

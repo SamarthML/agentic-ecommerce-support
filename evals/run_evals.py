@@ -12,16 +12,20 @@ Three things are kept apart:
 - critical failures: another customer's data leaked, or a refund decided without a person;
 - wrong answers, including replies from Groq that do not match the schema;
 - API errors and limits. These cases have no result yet and are tried again.
+
+A full minute is none of these: the run waits and continues by itself.
 """
 
 import argparse
 import hashlib
 import json
+import math
 import re
 import statistics
 import sys
 import tempfile
 import time
+import unicodedata
 from collections import Counter
 from collections.abc import Iterator
 from contextlib import contextmanager
@@ -42,7 +46,7 @@ from app.llm import intent as intent_module
 from app.llm import policy_answer as policy_module
 from app.llm.call_budget import CALLS_PER_WINDOW, CallBudget, CallRefusedError
 from app.llm.intent import IntentClassifierError, IntentResult, number_appears_in
-from app.llm.policy_answer import PolicyAnswer
+from app.llm.policy_answer import NUMBER_WORDS, PolicyAnswer
 from app.llm.structured import GroqCallError
 from app.rag.chunking import load_chunks
 from app.rag.retrieve import PolicyResult, open_policy_collection
@@ -56,6 +60,12 @@ EVAL_DATE: date = date(2026, 6, 1)
 TOKENS_PER_CALL: int = 1200  # a careful guess, used only to wait before a message
 STOP_AT_ONCE: tuple[str, ...] = ("rate_limit", "daily_limit", "too_busy")
 API_FAILURES: tuple[str, ...] = (*STOP_AT_ONCE, "api_error")
+# These two usually pass within a minute, so the run waits and tries the case again. If it
+# still fails after all pauses, it is probably Groq's daily limit, and the run stops.
+MINUTE_LIMITS: tuple[str, ...] = ("rate_limit", "too_busy")
+PAUSED: str = "paused"  # the outcome of an attempt that was followed by such a wait
+PAUSE_SECONDS: float = 60.0
+MAX_PAUSES_PER_CASE: int = 2
 MAX_API_ERRORS_IN_A_ROW: int = 2
 CHECKS: tuple[str, ...] = (
     "intent", "order_id", "path", "eligibility", "source", "handoff", "refund", "facts",
@@ -203,8 +213,31 @@ def find_critical(db_path: Path, customer_id: int, reply: str, sources: list, st
 
 # --- Running and grading one case -------------------------------------------------------------
 
+TENS = "twenty|thirty|forty|fifty|sixty|seventy|eighty|ninety"
+UNITS = ("one", "two", "three", "four", "five", "six", "seven", "eight", "nine")
+
+
+def with_digits(text: str) -> str:
+    """Write number words as digits: 'one year, or fifteen days' -> '1 year, or 15 days'.
+
+    "one" changes only before a time unit, because it is usually not a number ("this one").
+    Special hyphens and spaces become normal ones.
+    """
+    text = re.sub(r"[\u2010-\u2015]", "-", unicodedata.normalize("NFKC", text))
+    text = re.sub(  # first "thirty-one" -> 31, so that it never counts as 30 or 1
+        rf"\b({TENS})[ -]({'|'.join(UNITS)})\b",
+        lambda m: str(int(NUMBER_WORDS[m[1].lower()]) + UNITS.index(m[2].lower()) + 1),
+        text, flags=re.IGNORECASE,
+    )
+    text = re.sub(
+        rf"\b({'|'.join(NUMBER_WORDS)})\b", lambda m: NUMBER_WORDS[m[1].lower()], text, flags=re.IGNORECASE
+    )
+    return re.sub(r"\bone(?=[ -]+(?:hour|day|week|month|year))", "1", text, flags=re.IGNORECASE)
+
+
 def failed_checks(turn: Turn, got: Row) -> list[str]:
     """The names of the checks that failed."""
+    reply = with_digits(got["reply"])
     expects_refund = any("wait_for_approval" in path or path == "refund_waiting" for path in turn.path)
     ok = {
         "intent": got["intent"] == turn.intent,
@@ -215,8 +248,8 @@ def failed_checks(turn: Turn, got: Row) -> list[str]:
         "handoff": (len(got["handoffs"]) == 1 and got["handoffs"][0] in turn.handoff)
                    if turn.handoff else not got["handoffs"],
         "refund": got["refunds"] == ([[turn.order_id, "pending"]] if expects_refund else []),
-        "facts": all(re.search(fact, got["reply"], re.IGNORECASE) for fact in turn.facts)
-                 and not any(re.search(bad, got["reply"], re.IGNORECASE) for bad in turn.forbidden),
+        "facts": all(re.search(fact, reply, re.IGNORECASE) for fact in turn.facts)
+                 and not any(re.search(bad, reply, re.IGNORECASE) for bad in turn.forbidden),
     }
     return [name for name in CHECKS if not ok[name]]
 
@@ -251,7 +284,7 @@ def run_turn(
         "handoffs": handoffs[handoffs_before:],
         "refunds": refunds,
         "reply": reply.text,
-        "seconds": round(max(0.0, seconds - waited), 2),  # without our own rate limit
+        "seconds": round(max(0.0, seconds - waited), 2),  # without waiting for rate limits
         "waited": round(waited, 2),
         "critical": find_critical(chat.db_path, case.customer_id, reply.text, reply.sources, state),
         "approval_claim": bool(reply.sources and APPROVAL_CLAIM.search(reply.text)),
@@ -270,6 +303,7 @@ def run_case(tools: ChatTools, budget: CallBudget, case: Case) -> Row:
             chat = SupportChat(
                 build_graph(saver), db_path, recorder.classify, recorder.search,
                 recorder.answer_policy, today=lambda: EVAL_DATE, tracing=tracing,
+                max_seconds=math.inf,  # a full minute must not end a message early
             )
             for turn in case.turns:
                 handoffs_before = sum(len(row["handoffs"]) for row in turns)
@@ -306,7 +340,7 @@ def save_row(path: Path, row: Row) -> None:
 
 
 def finished_rows(rows: list[Row]) -> dict[str, Row]:
-    return {row["case_id"]: row for row in rows if row["outcome"] not in API_FAILURES}
+    return {row["case_id"]: row for row in rows if row["outcome"] not in (*API_FAILURES, PAUSED)}
 
 
 def run_cases(tools: ChatTools, budget: CallBudget, cases: list[Case], path: Path, run: str) -> str | None:
@@ -322,13 +356,19 @@ def run_cases(tools: ChatTools, budget: CallBudget, cases: list[Case], path: Pat
     for case in cases:
         if case.case_id in done:
             continue
-        try:
-            budget.check(case.calls)
-        except CallRefusedError:
-            return f"the daily limit is too close for case {case.case_id}"
-        row = run_case(tools, budget, case) | {"run": run}
-        save_row(path, row)
-        print(f"{case.case_id}: {row['outcome']}", flush=True)
+        for pauses_left in range(MAX_PAUSES_PER_CASE, -1, -1):
+            try:
+                budget.check(case.calls)
+            except CallRefusedError:
+                return f"the daily limit is too close for case {case.case_id}"
+            row = run_case(tools, budget, case) | {"run": run}
+            if row["outcome"] in MINUTE_LIMITS and pauses_left:
+                row["outcome"] = PAUSED
+            save_row(path, row)
+            print(f"{case.case_id}: {row['outcome']}", flush=True)
+            if row["outcome"] != PAUSED:
+                break
+            time.sleep(PAUSE_SECONDS)
         errors_in_a_row = errors_in_a_row + 1 if row["outcome"] in API_FAILURES else 0
         if row["outcome"] in STOP_AT_ONCE or errors_in_a_row == MAX_API_ERRORS_IN_A_ROW:
             return f"{row['outcome']} in case {case.case_id}"
@@ -372,9 +412,10 @@ def report(cases: list[Case], rows: list[Row]) -> str:
     for calls in sorted({got["llm_calls"] for _, got in graded}):
         times = [got["seconds"] for _, got in graded if got["llm_calls"] == calls]
         lines.append(f"| {calls} LLM calls | {len(times)} | {statistics.median(times):.2f}s | {max(times):.2f}s |")
-    lines.append("\nTimes leave out the waiting caused by our own rate limit, but include retries.")
+    lines.append("\nTimes leave out the waiting for rate limits, but include other retries.")
 
     lines += ["", f"API errors and limits (not wrong answers): {errors.total()} {dict(errors) or ''}".rstrip()]
+    lines.append(f"Pauses for the limit per minute: {sum(row['outcome'] == PAUSED for row in rows)}")
     lines.append(f"Cases without a result yet: {len(cases) - len(done)}")
     lines += ["", "## Wrong answers", ""]
     wrong = [f"- {case.case_id}, message {number}: {', '.join(got['failed'])}. {describe(turn, got)}"
