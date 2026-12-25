@@ -1,0 +1,36 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Shop support chat (demo)</title>
+  <link rel="stylesheet" href="/static/style.css">
+  <script type="module" src="/static/chat.js"></script>
+</head>
+<body class="chat-page">
+  <p class="demo-notice">Demo with synthetic data</p>
+  <header>
+    <h1>Shop support</h1>
+    <div class="controls">
+      <label for="customer" class="visually-hidden">Customer</label>
+      <select id="customer">
+        <option value="" disabled selected>Choose a customer</option>
+      </select>
+      <button type="button" id="new-chat" class="quiet">New chat</button>
+    </div>
+  </header>
+  <main>
+    <ol id="messages" aria-live="polite"></ol>
+    <section id="welcome">
+      <p>Choose a customer above, then ask a question or try an example.</p>
+      <div id="examples"></div>
+    </section>
+  </main>
+  <form id="composer">
+    <label for="message" class="visually-hidden">Your message</label>
+    <textarea id="message" rows="2" maxlength="2000" placeholder="Ask about an order, a refund or a policy"></textarea>
+    <button type="submit" id="send">Send</button>
+  </form>
+  <noscript><p>This page needs JavaScript.</p></noscript>
+</body>
+</html>

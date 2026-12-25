@@ -268,7 +268,7 @@ def create_app(
             "decided_by": result.request.decided_by, "chat_updated": result.resumed,
         }
 
-    # --- Health ---
+    # --- Health and pages ---
 
     @app.get("/health")
     def health() -> JSONResponse:
@@ -281,6 +281,15 @@ def create_app(
             return JSONResponse({"status": "error"}, 503)
         return JSONResponse({"status": "ok"})
 
+    @app.get("/")
+    def chat_page() -> FileResponse:
+        return FileResponse(STATIC_DIR / "chat.html")
+
+    @app.get("/admin")
+    def approvals_page() -> FileResponse:
+        return FileResponse(STATIC_DIR / "approvals.html")
+
+    app.mount("/static", StaticFiles(directory=STATIC_DIR), name="static")
     return app
 
 

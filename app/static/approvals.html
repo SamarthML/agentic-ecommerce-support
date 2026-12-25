@@ -1,0 +1,31 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Refund approvals (demo)</title>
+  <link rel="stylesheet" href="/static/style.css">
+  <script type="module" src="/static/approvals.js"></script>
+</head>
+<body>
+  <p class="demo-notice">Demo with synthetic data</p>
+  <header>
+    <h1>Refund approvals</h1>
+  </header>
+  <main>
+    <p id="notice" role="status"></p>
+    <form id="sign-in" class="card">
+      <label for="name">Your name</label>
+      <input id="name" maxlength="60" autocomplete="off">
+      <label for="token">Admin token</label>
+      <input id="token" type="password" autocomplete="off">
+      <button type="submit">Show waiting refunds</button>
+    </form>
+    <section id="panel" hidden>
+      <button type="button" id="refresh" class="quiet">Refresh</button>
+      <ul id="requests"></ul>
+    </section>
+  </main>
+  <noscript><p>This page needs JavaScript.</p></noscript>
+</body>
+</html>
