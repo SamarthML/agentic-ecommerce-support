@@ -577,3 +577,43 @@ Check failures, reported and not fixed:
 1. **Why must saving and pausing be in different nodes?** The paused node runs again from the start on resume. If it also saved, the save would run twice.
 2. **How do you know a chat message cannot approve a refund?** The graph has no approve code. Only `decide_refund()` changes the status, and the graph only reads it.
 3. **What if the app crashes between approving and telling the customer?** The decision is already in the database and the chat is still paused. Running the same command again resumes it.
+
+---
+
+## Phase 4, Step 2: Terminal chat and approval commands
+
+### What we built
+- `app/cli.py` with these commands:
+  - `python -m app.cli customers`
+  - `python -m app.cli chat --customer 1` (uses Groq; add `--thread <id>` to continue a chat)
+  - `python -m app.cli refunds list`
+  - `python -m app.cli refunds approve 1 --by Dana` or `refunds reject 1 --by Dana`
+- **Result: 369 passed, 3 skipped, 5 xfailed.** The 3 skipped tests call real Groq.
+
+### Design decisions
+- **Approving is a separate command.** Typing it inside the chat is only a customer message.
+- **An open chat shows a decision made in another terminal** when the customer sends the next message.
+- **Control characters are removed before printing,** so a customer's text cannot hide or change what the approver sees.
+- **Technical errors go to `data/agent.log`,** never to the chat.
+
+### Checks beyond the tests
+- We requested, approved and re-read a refund in separate processes, with a fake classifier.
+- **Break-it experiments** (on copies), and the number of tests that failed:
+
+| Safeguard removed | Failed tests |
+|---|---|
+| Clearing the old order | 3 |
+| Pausing again when there is no decision | 1 |
+| Not running the graph while a refund waits | 6 |
+| Thread owner check | 1 |
+| Number check on policy answers | 5 |
+
+### Known limitations
+- The full agent has never run with real Groq. PLAN.md lists what to test.
+- `--customer` replaces a login. Anyone who can use the terminal can be any customer or approver.
+- One policy question needs 2 Groq calls, so the free plan's 100 calls a day allow about 50. A message near 2,000 characters still takes the classifier call over 900 tokens.
+
+### Interview questions
+1. **How does the approver's decision reach the customer?** The approve command writes it to the database and resumes the paused graph, which adds a message to the saved chat. The chat shows it next time it reads the history.
+2. **Why remove control characters from customer text?** Terminals obey them, so a customer could hide the real refund details from the approver.
+3. **How do you know your safety tests work?** I removed each safeguard on a copy and checked that tests failed.

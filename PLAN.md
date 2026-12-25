@@ -3,7 +3,7 @@
 A LangGraph customer-support agent that routes requests, calls order and policy tools, grounds answers in a knowledge base, and hands off to a human when it should.
 
 **Stack:** Python, LangGraph, Groq, ChromaDB, FastAPI, SQLite, Langfuse
-**Status:** Not started. All data is synthetic, and the README must say so.
+**Status:** Phases 1 to 4 are built. The full agent has been tested only with a fake LLM; it still needs a test with real Groq (see Phase 3). All data is synthetic, and the README must say so.
 
 ## 1. Scope
 
@@ -13,7 +13,7 @@ A LangGraph customer-support agent that routes requests, calls order and policy 
 |---|---|---|
 | order_status | "Where is order 1042?" | order tool |
 | policy_question | "How long do I have to return shoes?" | knowledge base search |
-| return_refund | "I want a refund for order 1042" | order tool + policy search + human approval |
+| return_refund | "I want a refund for order 1042" | order tool + eligibility rules + human approval |
 | human_request | "Let me talk to a person" | handoff |
 | out_of_scope | "Write me a poem" | polite decline |
 | unclear | "It doesn't work" | ask one clarifying question, then handoff if still unclear |
@@ -25,31 +25,31 @@ A LangGraph customer-support agent that routes requests, calls order and policy 
 ## 2. Architecture
 
 ```
-user message
+user message -> SupportChat.send (checks the chat's owner; answers "under review" if a refund is waiting)
     |
- classify_intent
-    |-- order_status ----> order_tools ----------------------|
-    |-- policy_question -> retrieve_policy ------------------|
-    |-- return_refund ---> order_tools -> retrieve_policy    |
-    |                        -> check_eligibility            |
-    |                        -> human_approval (pause) ------|
-    |-- human_request ---> create_handoff ------------------>|
-    |-- out_of_scope ----------------------------------------|
-    |-- unclear (1st time) -> ask_clarification -> wait for the next message
-    |-- unclear (2nd time) -> create_handoff --------------->|
-                                                             v
-                                                      write_answer -> END
+ begin_turn (clears old order data) -> classify
+    |-- order_status ----> order_status ---------------------------> END
+    |-- policy_question -> retrieve_policy -> answer_policy -------> END
+    |-- return_refund ---> check_refund -> save_refund_request
+    |                        -> wait_for_approval (pause) ---------> END
+    |-- out_of_scope ----> out_of_scope ---------------------------> END
+    |-- unclear (1st time) -> ask_clarification -------------------> END
+    |-- unclear (2nd time) or human_request -> create_handoff -----> END
+
+app/approvals.py: decide_refund() records the decision, then resumes wait_for_approval
 ```
 
 Any tool failure, weak retrieval result or classifier error goes to `create_handoff`.
 
 An `unclear` intent does not go straight to handoff: the agent asks one clarifying question, and hands off only if the next message is still unclear. We use an `unclear` label instead of a confidence score, because an LLM's own confidence number is unreliable.
 
-**State:** messages, customer_id, intent, order_id, clarification_asked, order, retrieved_docs, eligibility, needs_human, handoff_reason
+**State (saved):** messages, user_message, request_text, awaiting_order_for, clarification_asked, intent, order_id, order, retrieved_docs, eligibility, refund_ready, refund_request_id, handoff_reason, reply
+
+**Context (trusted, never saved):** customer_id, thread_id, today, database path, classifier, policy search, policy answer
 
 ### Design rules
 
-1. **Code decides refund eligibility, not the LLM.** The return window and item rules are plain Python. The LLM only explains the result.
+1. **Code decides refund eligibility, not the LLM.** The return window and item rules are plain Python, and so are the replies that explain the result.
 2. **customer_id comes from the API session, never from the LLM or the message.** Every order query filters by it, so a user cannot read another customer's order.
 3. **No refund is recorded without human approval.** Use LangGraph's interrupt with a SQLite checkpointer, so a paused conversation survives a restart.
 4. **Policy answers cite their source document.** If nothing relevant is found, say so and hand off.
@@ -60,11 +60,13 @@ An `unclear` intent does not go straight to handoff: the agent asks one clarifyi
 ```
 agentic-ecommerce-support/
   app/
-    main.py          FastAPI routes
+    main.py          FastAPI routes (Phase 5)
+    cli.py           terminal chat and refund approval
+    approvals.py     the only code that approves or rejects refunds
     config.py        settings from .env
-    graph/           state.py, nodes.py, build.py
-    llm/             client.py, intent.py
-    tools/           orders.py, policies.py, handoff.py
+    graph/           state.py, nodes.py, build.py, replies.py, service.py
+    llm/             client.py, structured.py, intent.py, policy_answer.py
+    tools/           orders.py, refunds.py, handoff.py, threads.py
     rules/           eligibility.py
     db/              schema.sql, seed.py
     rag/             ingest.py, retrieve.py
@@ -95,15 +97,21 @@ Finish and commit each phase before starting the next. Each one ends with someth
 ### Phase 3: LangGraph agent
 - [x] Pick a current Groq model with tool calling and structured output (check Groq's docs): `openai/gpt-oss-20b`
 - [x] Settings, Groq client and intent classifier
-- [ ] State and conditional routing, including one clarifying question for `unclear`
-- [ ] order_status, policy_question and out_of_scope paths first
-- [ ] **Done when:** those three work from the terminal
+- [x] State and conditional routing, including one clarifying question for `unclear`
+- [x] order_status, policy_question and out_of_scope paths (tested with fakes)
+- [x] Terminal chat: `python -m app.cli chat --customer 1`
+- [ ] **Done when:** those three work from the terminal. **Still needs a real Groq test:**
+  - [ ] each of the three paths from the terminal with the real classifier
+  - [ ] policy answers: quality, and how often a correct answer is refused by the checks
+  - [ ] real token counts of policy calls (the 900 limit is checked with an estimate only)
+  - [ ] whether 250 reply tokens are enough for a policy answer with hidden reasoning
 
 ### Phase 4: Refund flow and human handoff
-- [ ] return_refund path with eligibility check
-- [ ] Interrupt for approval, SQLite checkpointer, resume after approve or reject
-- [ ] Handoff record containing the reason and a conversation summary
-- [ ] **Done when:** a refund pauses, survives an app restart, and resumes correctly
+- [x] return_refund path with eligibility check
+- [x] Interrupt for approval, SQLite checkpointer, resume after approve or reject
+- [x] Handoff record containing the reason and a conversation summary
+- [x] Each chat belongs to one customer
+- [x] **Done when:** a refund pauses, survives an app restart, and resumes correctly. Checked in separate processes, with a fake classifier.
 
 ### Phase 5: API and tracing
 - [ ] `POST /chat`, `GET /approvals`, `POST /approvals/{thread_id}`, `GET /health`
