@@ -19,6 +19,7 @@ import hashlib
 import json
 import re
 import statistics
+import sys
 import tempfile
 import time
 from collections import Counter
@@ -487,4 +488,5 @@ def main(argv: list[str] | None = None) -> None:
 
 
 if __name__ == "__main__":
+    sys.stdout.reconfigure(errors="replace")  # type: ignore[union-attr]  # Windows consoles
     main()
