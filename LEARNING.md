@@ -230,3 +230,178 @@ user message ─(LLM extracts order_id)─► get_order(conn, customer_id, order
    Seed dates are calculated from a reference date, and `today` is passed into `get_order` and `check_refund_eligibility`. Tests fix both to 2026-12-25, so day 30 is always day 30.
 5. **What happens with an order where only some items are returnable, such as 1051?**
    Version 1 refunds whole orders only, so the result is `needs_human / some_items_returnable`, with per-item results showing the electronics item expired and the clothing item within its window. A person decides; the system doesn't guess a partial refund.
+
+---
+
+## Phase 2, Step 1: Policy documents and chunking
+
+### What we built
+- `data/policies/`: four synthetic Markdown documents, each with one `#` title and one `##` heading per topic:
+  - `returns.md` (6 sections): matches `eligibility.py` and the refund index in `schema.sql`.
+  - `shipping.md` (5): order statuses, expected delivery date, what "late" means, and what the assistant can't do.
+  - `warranty.md` (5): what the warranty covers, how long it lasts, final-sale items, warranty vs return, and how to claim.
+  - `products.md` (6): one section per seed category, plus final-sale items. Only names and categories from `seed.py`.
+- `app/rag/chunking.py`: standard library only (`re`, `pathlib`, `dataclasses`).
+  - `Chunk`: frozen dataclass with `chunk_id`, `source`, `title`, `heading`, `text`.
+  - `slugify(heading)`: `"Final-sale items"` → `"final-sale-items"`.
+  - `make_chunk(source, title, heading, body_lines)`: builds one chunk, or returns `None` if the body is empty.
+  - `split_markdown(source, markdown)`: a pure function that splits one document's text into chunks.
+  - `load_chunks(policies_dir)`: reads `*.md` sorted by name as UTF-8 and returns all chunks.
+  - `main()`: `python -m app.rag.chunking` prints every chunk with its word count.
+- `tests/test_chunking.py`: 27 tests. **130 tests pass in total.**
+
+### Key concepts
+- **RAG (Retrieval-Augmented Generation):** retrieve the relevant parts of *our* documents and put them in the prompt, so the LLM answers from our text and can cite it, instead of guessing from training data (for example, guessing "30 days" for earbuds).
+- **Chunking:** search returns pieces, not files. A whole file has to represent many topics in one embedding and wastes tokens. A single sentence loses its context.
+- **Split by heading:** we write the documents, so headings are real topic boundaries. One heading means one rule, so a rule is never cut in half the way fixed-size splitting can cut it ("…30 days for most items, and" | "15 days for electronics…").
+- **Contextual header:** each chunk's text starts with `"Returns Policy > Final-sale items"`, so "cannot be returned, even inside the window" makes sense on its own, both to the embedding model and to the LLM.
+- **Metadata:** `source`, `title`, `heading` and `chunk_id` aren't used for matching, but we need them to cite the source (design rule 4), to score retrieval in Phase 6, and to debug.
+- **Stable IDs:** `chunk_id = "<file stem>#<heading slug>"`. A position-based ID (`returns#2`) shifts when a section is inserted. A text-hash ID changes when a typo is fixed. A stable ID lets re-ingestion *update* chunks instead of adding duplicates, and lets eval cases name the expected chunk.
+- **Chunk size and the 150-word guard:** small local embedding models only read a fixed number of tokens and **silently ignore the rest**. `all-MiniLM-L6-v2`, for example, reads 256 word-piece tokens. English averages roughly 1.3 tokens per word, so 200 words ≈ 260 tokens, which is already over the limit. 150 words ≈ 195 tokens leaves a margin for unusual words that split into many tokens. The longest chunk now is 98 words (`returns#how-refunds-are-approved`). These token numbers are estimates from the 1.3 ratio; we haven't run a tokenizer yet. That can be checked when the embedding model is added.
+
+### Design decisions
+- **Documents only promise what the system supports.** Left out on purpose: refund timing, refund method, return labels or costs, item-condition rules, exchanges, shipping costs, delivery times and countries.
+- **Refund requests match the database index:** no new request while one is pending or after one is approved; a rejected request can be submitted again. This is the partial unique index `WHERE status IN ('pending','approved')` written as policy text.
+- **Policy choices that exist only in the documents, not in code** (all approved):
+  1. Damaged or wrong items → ask for a person (`shipping.md`).
+  2. The warranty covers manufacturing defects only, not wear, accidents or misuse.
+  3. The warranty lasts 1 year from the delivery date, for every product.
+  4. Inside the return window, use a return instead of the warranty.
+  5. A person decides warranty outcomes (repair, replace or refund); the assistant can't approve claims.
+  6. Final-sale items can't be returned but are still covered by the warranty for manufacturing defects.
+
+  No code enforces these yet. The LLM will only *explain* them from retrieved text, and any action they need goes to a person.
+- **Tests tie the documents to the code:** every "N days" number in `returns.md` must equal `{STANDARD_RETURN_DAYS, ELECTRONICS_RETURN_DAYS}`. Each category in `products.md` must state its correct window. The product bullets must equal the seed's (name, category) pairs exactly, in both directions.
+- **`split_markdown` is pure** (string in, chunks out), so most tests need no files. `load_chunks` only handles the file system.
+- **Fail loudly on bad documents:** a missing title, two titles, a `##` before the title, a duplicate heading or a heading with no letters raises `ValueError`. A missing folder or a folder with no `.md` files raises `FileNotFoundError`. Empty sections are skipped quietly, because they're harmless.
+- `encoding="utf-8"` is explicit (Windows can default to cp1252), and the files are sorted (`glob` order differs between systems).
+- **Known limitation:** a `#` line inside a fenced code block would be read as a heading. Our documents have no code blocks.
+
+### Problems we hit
+- A first draft of `returns.md` used "headphones" as an example, but that isn't a seed product. It was changed to the USB-C Charger and Cotton Hoodie (the order 1051 mix).
+- **Break-it experiment:** changing "15 days" to "14 days" in `returns.md` made exactly one test fail (`test_returns_doc_day_limits_match_eligibility`: `{14, 30} != {15, 30}`). After restoring it, all 130 tests passed.
+
+### Interview questions
+1. **Why did you chunk by heading instead of using fixed-size chunks with overlap?**
+   We write the documents, so each `##` section is one complete rule. Fixed-size chunks can cut a rule in half, so neither half answers the question. Fixed-size splitting fits long, unstructured text such as PDFs, which we don't have.
+2. **How do you stop the policy documents and the eligibility code from disagreeing?**
+   A test pulls every "N days" number out of `returns.md` and requires it to equal the constants in `eligibility.py`. Another requires the products in `products.md` to equal the seed products. A break-it run showed that changing 15 to 14 fails the test.
+3. **Why does chunk size matter for the embedding model?**
+   Small embedding models read a fixed number of tokens (256 for `all-MiniLM-L6-v2`) and silently drop the rest, so the end of a long chunk is invisible to search. At about 1.3 tokens per word, we cap chunks at 150 words (≈195 tokens) with a test.
+
+---
+
+## Phase 2, Step 2: Embeddings, ChromaDB and search
+
+### What we built
+- `requirements.txt`: `chromadb==1.5.9` and `tokenizers==0.23.3` (the pin is explained in a comment; see Problems).
+- `.gitignore`: `data/chroma/`. Rebuild it with `python -m app.rag.ingest`.
+- `app/rag/ingest.py`:
+  - `get_embedding_function()`: Chroma's built-in local `all-MiniLM-L6-v2` (ONNX, 384 dimensions, no API key).
+  - `load_token_counter(model)`: counts **real** tokens with the model's own `tokenizer.json`, with truncation and padding off.
+  - `make_client(dir)`: `PersistentClient` with `anonymized_telemetry=False`.
+  - `open_or_create_collection(dir, ef)`: the collection `"policies"`, cosine space, rejects an existing non-cosine one.
+  - `check_token_limits(chunks, count, 256)`: raises `ChunkTooLongError` naming every chunk over the limit; returns the largest count.
+  - `sync_chunks(collection, chunks)`: upsert by `chunk_id` with metadata `{source, title, heading}`, then delete stored IDs that no longer exist.
+  - `build_index(...)`: load → token check → open → sync. `main()` prints `Stored / Removed / Total / Largest chunk`.
+- `app/rag/retrieve.py`: `MAX_DISTANCE = 0.74`, frozen `PolicyResult(chunk_id, source, heading, text, distance)`, `IndexNotBuiltError`, `open_policy_collection()`, `validate_query()`, `validate_limit()`, `search_policies(collection, query, limit=3, *, max_distance=MAX_DISTANCE)`.
+- `evals/retrieval_cutoff.py`: the question sets, grading, and the distance tables (`tuning | check | unanswered | pairs`).
+- Tests: `tests/conftest.py` (`FakeEmbedding`, a bag-of-words embedding hashed with `zlib.crc32`, and the `real_model` marker), `test_ingest.py`, `test_retrieve.py`, `test_rag_real_model.py`.
+- **Result: 207 passed, 5 xfailed.** `python -m pytest -m "not real_model"` gives 174 passed.
+
+### Key concepts
+- **Embedding:** a model maps text to a fixed-length vector (384 numbers) so that texts with similar meaning point in similar directions.
+- **Vector search:** embed the question, then find the nearest stored vectors. Chroma uses an HNSW graph index to find near neighbours without comparing every vector.
+- **Cosine distance** (corrected): Chroma reports `1 − cosine similarity`. **0 = the same vector direction, 1 = perpendicular, 2 = the opposite direction.** It is a statement about *vectors*, not about meaning. Two sentences with opposite meanings can have very close vectors, because they share almost all their words and topic. **Measured:** `"You can return this"` vs `"You cannot return this"` = **0.166**, closer than most of our correct question → chunk matches and far inside the 0.74 cutoff. So the cutoff can never tell "allowed" from "not allowed". Only the text that the LLM reads can.
+- **Top-k:** return only the k best (here 3). Top-k *always* returns k results, even for "write me a poem".
+- **Relevance cutoff:** drop results whose distance is above `MAX_DISTANCE`. That is what turns "nothing relevant" into `[]`, so the agent can say so and hand off (design rule 4).
+- **Upsert:** update-or-insert by ID, so re-running ingest can't duplicate. Upsert can't *remove* anything, so stale IDs (sections deleted from the Markdown) are deleted explicitly. Otherwise a deleted rule could still be retrieved and cited.
+- **ChromaDB vs FAISS vs pgvector:** Chroma is an embedded vector *database* (text, metadata, persistence, upsert and delete, and a built-in model, with no server). FAISS is an index *library*: very fast, but only vectors; you build storage and metadata yourself. pgvector adds vectors to Postgres, which is ideal if you already run Postgres and want vectors in the same transactions. We use SQLite and need a small local index, so Chroma fits.
+
+### How `MAX_DISTANCE` was chosen
+The rule was fixed **before** measuring: the midpoint between the worst answerable top-1 distance and the best unrelated top-1 distance on the tuning set, rounded to 2 decimals; stricter on a tie. A question passes only if the **top-1 source is correct AND within the cutoff**. "Exact chunk in top 3" reports what the LLM would receive.
+
+**Tuning set** (used to choose):
+
+| ID | Question | Top-1 chunk | Dist | Correct top-1 | Exact in top 3 | Pass |
+|---|---|---|---|---|---|---|
+| T1 | How many days do I have to return a pair of shoes? | products#shoes | 0.359 | NO | yes | **FAIL** |
+| T2 | Can I return earbuds I bought three weeks ago? | products#electronics | 0.546 | yes | yes | PASS |
+| T3 | Can I return something I bought as final sale? | returns#final-sale-items | 0.214 | yes | yes | PASS |
+| T4 | My order was cancelled, can I get a refund? | returns#cancelled-orders | 0.225 | yes | yes | PASS |
+| T5 | What does the shipped status mean? | shipping#order-statuses | 0.254 | yes | yes | PASS |
+| T6 | When is my order considered late? | shipping#late-orders | 0.306 | yes | yes | PASS |
+| T7 | How long is the warranty? | warranty#warranty-length | 0.488 | yes | yes | PASS |
+| T8 | Does the warranty cover accidental damage? | warranty#what-the-warranty-covers | 0.483 | yes | yes | PASS |
+| T9 | Which category is the Phone Case in? | products#electronics | 0.610 | yes | yes | PASS |
+| T10 | Can I change my order after placing it? | shipping#cancelling-or-changing-an-order | 0.539 | yes | yes | PASS |
+
+**Note on T1:** the top result still contained the answer. The `products#shoes` chunk states "Return window: 30 days from delivery." (a test checks that this number equals `STANDARD_RETURN_DAYS`), so the LLM would receive the correct limit first, with `returns#return-windows` (which adds "counted from delivery, last day included") in 2nd place. T1's score stays **FAIL**, because the expected source was set to `returns.md` before measuring and wasn't relabelled afterwards.
+
+Unrelated: U1 poem 0.868 · U2 capital of France 0.940 · U3 sourdough 0.905 · U4 World Cup 0.869 · U5 car engine 0.888. All return `[]` at 0.74.
+
+Answerable 0.214–**0.610**, unrelated **0.868**–0.940. There is no overlap. The midpoint is 0.739, so **`MAX_DISTANCE = 0.74`**.
+
+**Check set** (run once, after the cutoff was fixed; nothing changed afterwards):
+
+| ID | Question | Top-1 chunk | Dist | Correct top-1 | Exact in top 3 | Pass |
+|---|---|---|---|---|---|---|
+| C1 | Is the last day of the return window included? | returns#return-windows | 0.462 | yes | yes | PASS |
+| C2 | Who approves my refund? | returns#how-refunds-are-approved | 0.317 | yes | yes | PASS |
+| C3 | My refund request was rejected, can I submit it again? | returns#how-refunds-are-approved | 0.395 | yes | yes | PASS |
+| C4 | Can I send back only part of my order? | returns#cancelled-orders | 0.480 | yes (source) | yes | PASS |
+| C5 | My package hasn't arrived yet, can I return it? | returns#orders-that-have-not-arrived-yet | 0.389 | yes | yes | PASS |
+| C6 | I received the wrong item, what should I do? | shipping#damaged-or-wrong-items | 0.449 | yes | yes | PASS |
+| C7 | How do I make a warranty claim? | warranty#how-to-make-a-warranty-claim | 0.411 | yes | yes | PASS |
+| C8 | Are final-sale items covered by the warranty? | warranty#final-sale-items | 0.142 | yes (chunk) | yes | PASS |
+| C9 | What kinds of shoes do you sell? | products#shoes | 0.422 | yes | yes | PASS |
+| C10 | Can I cancel my order? | returns#cancelled-orders | 0.364 | NO | yes | **FAIL** |
+
+Unrelated: V1 weather 0.780 · V2 translate 0.887 · V3 novel 0.882 · V4 17×23 0.833 · V5 bicycle tyre 0.880. All return `[]`.
+
+**Answerable 9/10, unrelated 5/5.** Note that V1 (0.780) is only 0.04 above the cutoff, which is a much smaller margin than in tuning.
+
+**Related questions our documents don't answer** (reported, not tuned):
+
+| ID | Question | Closest chunk | Dist | Results returned |
+|---|---|---|---|---|
+| R1 | How long does a refund take to reach my bank? | returns#return-windows | 0.566 | 3 |
+| R2 | Do you offer free return shipping? | returns#orders-with-more-than-one-item | 0.544 | 3 |
+| R3 | Can I exchange my shoes for a different size? | products#shoes | 0.551 | 1 |
+
+### Known limitations
+1. **C10 (check set): wrong document first.** "Can I cancel my order?" → `returns#cancelled-orders` 0.363894 beats `shipping#cancelling-or-changing-an-order` 0.364149, by 0.0003. Both reach the LLM, but the source cited first would be wrong. Marked `xfail(strict=True)`.
+2. **T1 (tuning set): wrong document first.** `products#shoes` (0.359) ranks above `returns#return-windows` (0.560). `products#shoes` does state "Return window: 30 days", so the answer is in the top result, but the expected label was `returns.md`, and we didn't relabel after seeing the result. Marked `xfail(strict=True)`.
+3. **C4 passes on source but not on chunk:** top-1 is `returns#cancelled-orders`. The right chunk is 2nd (0.490), so the LLM still receives it.
+4. **Distance measures topic, not whether the answer is there.** R1–R3 all pass the cutoff with returns-related chunks that don't answer them. The cutoff only filters *off-topic* questions. In Phase 3 the LLM must say "the policy doesn't cover that" when the retrieved text lacks the answer. All three are marked `xfail(strict=True)`.
+5. **Negation is invisible to distance** (0.166 for can vs cannot), so the cutoff can't check correctness. The LLM must read the text.
+6. **Small sets:** 10 + 5 questions per set. 0.74 is a reasonable starting point, not a proven value; Phase 6 will measure it on 40 cases. Re-measure if the documents or the model change.
+7. Queries over 256 tokens would be cut off silently by the model. That's not a risk for normal chat questions, so it isn't checked.
+
+### Design decisions
+- **The question sets were written before running the model.** T10 was replaced (by your choice) with "Can I change my order after placing it?" Note that `shipping.md` *does* mention the delivery address ("change its details, such as the delivery address"), so the original was answerable too.
+- **C8 is graded by chunk:** only the three chunks that state "final-sale items … covered by the warranty" count (`warranty#final-sale-items`, `returns#final-sale-items`, `products#final-sale-items`). `warranty#warranty-or-return` only implies it, so it's excluded. A non-model test checks the wording.
+- **Failures are recorded, not fixed:** no cutoff, question or document was changed after seeing the check results. `xfail(strict=True)` keeps each one visible, and it turns red if it starts passing.
+- **Token check before writing:** `build_index` counts tokens before opening Chroma, so a too-long chunk never creates or changes the index.
+- **Upsert first, delete second:** if the upsert fails, nothing has been deleted yet. `sync_chunks` refuses an empty chunk list, so a broken load can't wipe the index.
+- **The index folder is checked before opening a client,** because `PersistentClient` would silently create an empty database.
+- **Sorting by `(distance, chunk_id)`:** equal distances always come back in the same order.
+- **Fake vs real model tests:** logic tests use `FakeEmbedding` (instant, predictable, no download). Real-model tests have `@pytest.mark.real_model` and can be skipped with `-m "not real_model"`.
+- Every chunk is re-embedded on each ingest (22 chunks take about a second). Skipping unchanged chunks by hashing their text isn't worth the extra code yet.
+
+### Problems we hit
+- **A fresh chromadb install was broken.** chromadb 1.5.9 accepts `tokenizers>=0.13.2`, so pip installed tokenizers 1.0.1, which removed `Tokenizer.enable_truncation()`. Every embedding call failed with `AttributeError`. Fix: pin `tokenizers==0.23.3`.
+- **Silent truncation trap.** Chroma's tokenizer truncates *and pads* to 256, so its own length check (`len(ids) > 256`) can never fire. Measured: a 402-token text reported 256. Our counter uses a separate untruncated tokenizer, and a real-model test shows both numbers.
+- **Real token counts:** largest chunk **116** tokens (`returns#how-refunds-are-approved`, 98 words). Ratio 1.12–1.50 tokens per word (about 1.25 on average). The 150-word guard from Step 1 holds with room to spare.
+- A custom embedding function defaults to **L2**, not cosine, so cosine is always passed explicitly and checked after opening.
+- `anonymized_telemetry` defaults to `True` in Chroma, so we turned it off.
+- Collection names need 3+ characters, and on Windows `chroma.sqlite3` stays locked while a client is open (a temporary folder can't be deleted straight away). pytest's `tmp_path` is unaffected.
+- **Break-it experiment:** disabling the stale-ID delete in `sync_chunks` made exactly 2 tests fail (`test_removed_chunk_is_deleted`: total 2 instead of 1; `test_removed_document_is_deleted`: `b#one` still stored). After restoring it, all tests passed again.
+
+### Interview questions
+1. **How did you choose the relevance cutoff, and how do you know it isn't overfitted?**
+   I fixed the rule first (the midpoint between the worst answerable and best unrelated top-1 distance), measured it on a tuning set (0.610 vs 0.868, so 0.74), then ran a separate check set once without changing anything: 9/10 answerable and 5/5 unrelated. The failure is recorded as a known limitation, not tuned away.
+2. **Why isn't a low distance enough to trust a retrieved chunk?**
+   Distance measures topic similarity of vectors, not whether the chunk answers the question or what it says. "You can return this" and "You cannot return this" are only 0.166 apart, and "How long does a refund take to reach my bank?" passes the cutoff even though we have no answer. The LLM must check the text and say when the answer isn't there.
+3. **Why upsert by `chunk_id` and also delete stale IDs?**
+   Upsert makes re-ingesting idempotent (no duplicates, changed text replaced in place), but it never removes anything. Without the delete, a section removed from the policy would still be retrieved and cited. A break-it run showed that 2 tests fail when the delete is skipped.

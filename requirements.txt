@@ -1,1 +1,10 @@
 pytest
+
+# Vector database with a built-in local embedding model (all-MiniLM-L6-v2, ONNX).
+chromadb==1.5.9
+
+# Pinned because chromadb 1.5.9 accepts any tokenizers>=0.13.2, and tokenizers 1.0
+# removed Tokenizer.enable_truncation(), which chromadb's built-in model calls.
+# With tokenizers 1.0.1 every embedding call fails with AttributeError.
+# 0.23.3 is the last 0.x release; tested working with chromadb 1.5.9.
+tokenizers==0.23.3

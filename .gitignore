@@ -13,3 +13,6 @@ __pycache__/
 
 # Local SQLite database (recreate it with: python -m app.db.init_db)
 data/*.db
+
+# Local vector index (rebuild it with: python -m app.rag.ingest)
+data/chroma/

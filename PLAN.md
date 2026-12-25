@@ -79,10 +79,10 @@ Finish and commit each phase before starting the next. Each one ends with someth
 - [x] **Done when:** tests pass, including "customer A cannot read customer B's order"
 
 ### Phase 2: Knowledge base
-- [ ] Write 4 short policy documents
-- [ ] Chunk by heading and store in ChromaDB with source metadata, using a local embedding model
-- [ ] Retrieval function with a relevance cutoff
-- [ ] **Done when:** 10 sample questions return the right document, and an unrelated question returns nothing
+- [x] Write 4 short policy documents
+- [x] Chunk by heading and store in ChromaDB with source metadata, using a local embedding model
+- [x] Retrieval function with a relevance cutoff
+- [ ] **Done when:** 10 sample questions return the right document, and an unrelated question returns nothing. Accepted with limitation: 9/10 top-1 source, 10/10 expected chunk in top 3, 5/5 unrelated returned nothing (small self-written check set).
 
 ### Phase 3: LangGraph agent
 - [ ] Pick a current Groq model with tool calling and structured output (check Groq's docs)
