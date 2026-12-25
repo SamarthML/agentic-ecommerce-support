@@ -15,25 +15,18 @@ import logging
 import sys
 import uuid
 from collections.abc import Callable
-from dataclasses import dataclass
 from pathlib import Path
+from typing import Any
 
 from app.approvals import ApprovalError, decide_refund
+from app.chat_tools import ChatTools, make_real_tools
 from app.config import MissingSettingError, load_settings
 from app.db.connection import DEFAULT_DB_PATH, open_db
 from app.db.init_db import create_database
 from app.graph.build import DEFAULT_CHECKPOINT_PATH, build_graph, open_checkpointer
-from app.graph.replies import format_money
+from app.graph.replies import format_money, with_sources
 from app.graph.service import SupportChat
-from app.llm.client import make_groq_client
-from app.llm.intent import IntentResult, classify_intent
-from app.llm.policy_answer import PolicyAnswer, answer_from_policies
-from app.rag.retrieve import (
-    IndexNotBuiltError,
-    PolicyResult,
-    open_policy_collection,
-    search_policies,
-)
+from app.rag.retrieve import IndexNotBuiltError
 from app.tools.refunds import RefundDecision, list_pending_refunds
 from app.tools.threads import ThreadAccessError
 
@@ -44,30 +37,18 @@ class CliError(RuntimeError):
     """A problem to show as one line, without a traceback."""
 
 
-@dataclass(frozen=True)
-class ChatTools:
-    classify: Callable[[str], IntentResult]
-    search: Callable[[str], list[PolicyResult]]
-    answer_policy: Callable[[str, list[PolicyResult]], PolicyAnswer]
-
-
-def make_real_tools() -> ChatTools:
-    """Connect the chat to Groq and the policy index."""
-    settings = load_settings()
-    client = make_groq_client(settings)
-    collection = open_policy_collection()
-    return ChatTools(
-        classify=lambda message: classify_intent(client, settings.groq_model, message),
-        search=lambda query: search_policies(collection, query),
-        answer_policy=lambda question, results: answer_from_policies(
-            client, settings.groq_model, question, results
-        ),
-    )
+def tools_from_env() -> ChatTools:
+    return make_real_tools(load_settings())
 
 
 def show(text: str) -> None:
     """Print text without control characters, which could change what the terminal displays."""
     print("".join(char for char in text if char.isprintable() or char == "\n"))
+
+
+def show_message(message: dict[str, Any]) -> None:
+    name = "You" if message["role"] == "user" else "Agent"
+    show(f"{name}: {with_sources(message['content'], message.get('sources', []))}")
 
 
 # --- Commands -----------------------------------------------------------------------
@@ -87,7 +68,7 @@ def run_chat(chat: SupportChat, customer_id: int, thread_id: str, read: Read = i
     history = chat.history(customer_id, thread_id)  # refuses another customer's chat
     print(f"Chat {thread_id}. Type /quit to leave.")
     for message in history:
-        show(f"{'You' if message['role'] == 'user' else 'Agent'}: {message['content']}")
+        show_message(message)
     seen = len(history)
 
     while True:
@@ -97,7 +78,7 @@ def run_chat(chat: SupportChat, customer_id: int, thread_id: str, read: Read = i
             print()
             return
         for message in chat.history(customer_id, thread_id)[seen:]:
-            show(f"Agent: {message['content']}")
+            show_message(message)
         if text.strip().lower() == "/quit":
             return
         show(f"Agent: {chat.send(customer_id, thread_id, text)}")
@@ -170,7 +151,7 @@ def main(
     *,
     db_path: Path = DEFAULT_DB_PATH,
     checkpoint_path: Path = DEFAULT_CHECKPOINT_PATH,
-    make_tools: Callable[[], ChatTools] = make_real_tools,
+    make_tools: Callable[[], ChatTools] = tools_from_env,
     read: Read = input,
 ) -> int:
     """Run one command. Returns 0, or 1 after printing a problem."""

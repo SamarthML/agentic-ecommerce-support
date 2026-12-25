@@ -1,7 +1,7 @@
 """Settings, loaded from real environment variables and the .env file.
 
-The API key is stored as a SecretStr, so printing or logging the settings shows
-'**********'. Only code that calls groq_api_key.get_secret_value() sees the key.
+Secrets are stored as SecretStr, so printing or logging the settings shows '**********'.
+Only code that calls get_secret_value() sees them.
 """
 
 import os
@@ -14,6 +14,8 @@ from pydantic import SecretStr
 
 DEFAULT_ENV_FILE: Path = Path(__file__).resolve().parent.parent / ".env"
 DEFAULT_GROQ_MODEL: str = "openai/gpt-oss-20b"
+DEFAULT_LANGFUSE_BASE_URL: str = "https://cloud.langfuse.com"
+MIN_SECRET_CHARS: int = 32
 
 
 class MissingSettingError(RuntimeError):
@@ -24,6 +26,13 @@ class MissingSettingError(RuntimeError):
 class Settings:
     groq_api_key: SecretStr
     groq_model: str
+    # Only the website needs these two. check_server_settings() makes sure they are set.
+    session_secret: SecretStr = SecretStr("")
+    admin_token: SecretStr = SecretStr("")
+    # Optional. Without both keys, tracing is off.
+    langfuse_public_key: SecretStr = SecretStr("")
+    langfuse_secret_key: SecretStr = SecretStr("")
+    langfuse_base_url: str = DEFAULT_LANGFUSE_BASE_URL
 
 
 def load_settings(
@@ -49,4 +58,21 @@ def load_settings(
     return Settings(
         groq_api_key=SecretStr(api_key),
         groq_model=read("GROQ_MODEL") or DEFAULT_GROQ_MODEL,
+        session_secret=SecretStr(read("SESSION_SECRET")),
+        admin_token=SecretStr(read("ADMIN_TOKEN")),
+        langfuse_public_key=SecretStr(read("LANGFUSE_PUBLIC_KEY")),
+        langfuse_secret_key=SecretStr(read("LANGFUSE_SECRET_KEY")),
+        langfuse_base_url=read("LANGFUSE_BASE_URL") or DEFAULT_LANGFUSE_BASE_URL,
     )
+
+
+def check_server_settings(settings: Settings) -> None:
+    """Raise MissingSettingError unless the website's two secrets are set and long enough."""
+    for name, secret in (
+        ("SESSION_SECRET", settings.session_secret), ("ADMIN_TOKEN", settings.admin_token)
+    ):
+        if len(secret.get_secret_value()) < MIN_SECRET_CHARS:
+            raise MissingSettingError(
+                f"{name} in .env must have at least {MIN_SECRET_CHARS} characters. Make one with: "
+                'python -c "import secrets; print(secrets.token_urlsafe(32))"'
+            )

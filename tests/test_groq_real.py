@@ -9,9 +9,9 @@ import pytest
 from groq import Groq
 
 from app.config import load_settings
+from app.llm.call_budget import CallBudget
 from app.llm.client import make_groq_client
 from app.llm.intent import IntentClassifierError, IntentResult, classify_intent
-from evals.call_budget import CallBudget
 
 pytestmark = pytest.mark.groq
 
@@ -24,7 +24,7 @@ def model() -> str:
 @pytest.fixture
 def client() -> Groq:
     budget = CallBudget()
-    budget.check()
+    budget.check(6)  # the worst case for one message
     return make_groq_client(load_settings(), budget.http_client())
 
 

@@ -6,9 +6,13 @@ import groq
 from groq import Groq
 from pydantic import BaseModel, ValidationError
 
+from app.llm.call_budget import CallRefusedError
+
 OUTPUT_ATTEMPTS: int = 2  # the first try, plus one retry for invalid output
 
-FailureReason = Literal["rate_limit", "api_error", "invalid_output"]
+# daily_limit and too_busy come from our own counter, rate_limit comes from Groq.
+FailureReason = Literal["rate_limit", "daily_limit", "too_busy", "api_error", "invalid_output"]
+TRY_AGAIN_LATER_REASONS: frozenset[str] = frozenset({"rate_limit", "daily_limit", "too_busy"})
 Reply = TypeVar("Reply", bound=BaseModel)
 
 
@@ -96,5 +100,8 @@ def ask_structured(
         except groq.APIStatusError as error:
             raise GroqCallError("api_error", f"HTTP {error.status_code}") from error
         except groq.APIError as error:  # timeouts and connection errors
+            # The SDK reports an error from our counter as a connection error.
+            if isinstance(error.__cause__, CallRefusedError):
+                raise GroqCallError(error.__cause__.reason, "refused by the call counter") from error
             raise GroqCallError("api_error", type(error).__name__) from error
     raise GroqCallError("invalid_output", f"{problem}, {OUTPUT_ATTEMPTS} times")

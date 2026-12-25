@@ -20,13 +20,15 @@ from pathlib import Path
 from groq import Groq
 
 from app.config import load_settings
-from app.llm.client import make_groq_client
+from app.llm.call_budget import CallBudget, CallRefusedError
+from app.llm.client import MAX_RETRIES, make_groq_client
 from app.llm.intent import SYSTEM_PROMPT, IntentClassifierError, classify_intent
-from evals.call_budget import CallBudget, CallBudgetError
+from app.llm.structured import OUTPUT_ATTEMPTS
 
 RESULTS_DIR: Path = Path(__file__).resolve().parent / "results"
 MAX_DEV_RUNS: int = 3
-API_FAILURES: tuple[str, ...] = ("rate_limit", "api_error")
+API_FAILURES: tuple[str, ...] = ("rate_limit", "api_error", "daily_limit", "too_busy")
+MAX_ATTEMPTS_PER_MESSAGE: int = OUTPUT_ATTEMPTS * (MAX_RETRIES + 1)
 
 
 @dataclass(frozen=True)
@@ -137,8 +139,8 @@ def run_cases(
         if case.case_id in rows and rows[case.case_id]["outcome"] not in API_FAILURES:
             continue
         try:
-            budget.check()
-        except CallBudgetError as error:
+            budget.check(MAX_ATTEMPTS_PER_MESSAGE)
+        except CallRefusedError as error:
             print(f"Stopped: {error}")
             break
         row = classify_case(client, model, case) | {"tokens": budget.last_total_tokens()}

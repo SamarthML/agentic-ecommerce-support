@@ -20,3 +20,11 @@ python-dotenv==1.2.4
 # Agent graph, and the checkpointer that saves conversations in SQLite.
 langgraph==1.3.6
 langgraph-checkpoint-sqlite==3.2.0
+
+# Website: the API framework, its server, and the signed session cookie.
+fastapi==0.168.4
+uvicorn==0.58.0
+itsdangerous==2.2.0
+
+# HTTP client under the groq SDK. Pinned because app/llm/call_budget.py uses its hooks.
+httpx==0.29.0

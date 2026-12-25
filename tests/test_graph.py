@@ -9,7 +9,7 @@ import pytest
 from app.db.seed import seed_database
 from app.graph import replies
 from app.graph.build import open_checkpointer
-from app.graph.service import SupportChat
+from app.graph.service import MAX_MESSAGE_CHARS, ChatReply, SupportChat
 from app.llm.intent import IntentClassifierError
 from tests.support import TODAY, FakeClassifier, intent, make_chat, rows
 
@@ -27,7 +27,9 @@ ANSWERS = {
     "Write me a poem": intent("out_of_scope"),
     "Let me talk to a person": intent("human_request"),
     "About 1043, let me talk to a person": intent("human_request", 1043),
+    "api down": IntentClassifierError("api_error", "secret detail"),
     "rate limited": IntentClassifierError("rate_limit", "secret detail"),
+    "daily limit": IntentClassifierError("daily_limit", "secret detail"),
     "crash": RuntimeError("secret detail"),
 }
 
@@ -179,15 +181,23 @@ def test_unconfirmed_order_is_not_linked_to_a_handoff(chat: SupportChat, db_path
 # --- Errors --------------------------------------------------------------------------
 
 @pytest.mark.parametrize(("message", "reason"), [
-    ("rate limited", "classifier_error"), ("crash", "tool_error"),
+    ("api down", "classifier_error"), ("crash", "tool_error"),
 ])
 def test_classifier_errors_hand_off_without_details(
     chat: SupportChat, db_path: Path, message: str, reason: str
 ) -> None:
     reply = chat.send(1, "t", message)
     assert replies.HANDOFF_ENDING in reply
-    assert "secret" not in reply and "rate" not in reply
+    assert "secret" not in reply and "api" not in reply
     assert [row["reason"] for row in rows(db_path, "SELECT * FROM handoffs")] == [reason]
+
+
+@pytest.mark.parametrize("message", ["rate limited", "daily limit"])
+def test_call_limit_asks_to_try_again_later(chat: SupportChat, db_path: Path, message: str) -> None:
+    chat.send(1, "t", "Where is my order?")
+    assert chat.answer(1, "t", message) == ChatReply(replies.TRY_AGAIN_LATER, replies.TRY_LATER)
+    assert rows(db_path, "SELECT * FROM handoffs") == []
+    assert "Order 1042" in chat.send(1, "t", "1042")  # the waiting question was not lost
 
 
 def test_order_tool_error_hands_off(

@@ -8,6 +8,15 @@ from app.rules.eligibility import EligibilityResult, ItemReasonCode, ItemResult,
 from app.tools.orders import Order
 from app.tools.refunds import RefundRequest
 
+# What a reply means for the customer. The chat page shows a label for the last three.
+ANSWERED: str = "answered"
+WAITING_FOR_APPROVAL: str = "waiting_for_approval"
+NEEDS_PERSON: str = "needs_person"
+TRY_LATER: str = "try_later"
+
+TRY_AGAIN_LATER: str = (
+    "Sorry, this demo has reached its limit for AI answers. Please try again later."
+)
 ASK_CLARIFICATION: str = (
     "I'm not sure what you need. Is it about an order, a refund, or our shop policies? "
     "Please tell me in one sentence."
@@ -79,8 +88,15 @@ def order_status_reply(order: Order) -> str:
     return f"The status of {title} is {order.status}."
 
 
-def policy_reply(text: str, sources: tuple[PolicyResult, ...]) -> str:
-    names = ", ".join(f"{source.source} ({source.heading})" for source in sources)
+def source_list(sources: tuple[PolicyResult, ...]) -> list[dict[str, str]]:
+    return [{"source": source.source, "heading": source.heading} for source in sources]
+
+
+def with_sources(text: str, sources: list[dict[str, str]]) -> str:
+    """The reply as plain text for the terminal. The chat page shows sources separately."""
+    if not sources:
+        return text
+    names = ", ".join(f"{source['source']} ({source['heading']})" for source in sources)
     return f"{text}\n\nSource: {names}"
 
 

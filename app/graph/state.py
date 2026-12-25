@@ -20,9 +20,10 @@ from app.rag.retrieve import PolicyResult
 
 
 class AgentState(TypedDict, total=False):
-    # The whole conversation: {"role": "user" or "assistant", "content": text}.
+    # The whole conversation: {"role": "user" or "assistant", "content": text}. Replies
+    # also have "status" (see replies.py) and "sources" ([{"source": ..., "heading": ...}]).
     # operator.add means a node returns only new messages, and they are appended.
-    messages: Annotated[list[dict[str, str]], operator.add]
+    messages: Annotated[list[dict[str, Any]], operator.add]
 
     # Carried from one turn to the next.
     awaiting_order_for: str | None  # the intent to continue when an order number arrives

@@ -6,7 +6,8 @@ from pathlib import Path
 
 import pytest
 
-from app.cli import ChatTools, main, show
+from app.chat_tools import ChatTools
+from app.cli import main, show
 from app.config import MissingSettingError
 from app.db.seed import seed_database
 from tests.support import FakeClassifier, intent, not_expected, rows

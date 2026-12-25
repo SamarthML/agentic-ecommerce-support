@@ -19,6 +19,7 @@ from app.db.connection import open_db
 from app.graph import replies
 from app.graph.state import AgentContext, AgentState
 from app.llm.intent import IntentClassifierError
+from app.llm.structured import TRY_AGAIN_LATER_REASONS, GroqCallError
 from app.rag.retrieve import PolicyResult
 from app.rules.eligibility import Decision, EligibilityResult, check_refund_eligibility
 from app.tools.handoff import build_summary, save_handoff
@@ -59,9 +60,12 @@ def handoff_on_error(node: Node) -> Node:
     return safe_node
 
 
-def say(text: str) -> Update:
+def say(
+    text: str, status: str = replies.ANSWERED, sources: list[dict[str, str]] | None = None
+) -> Update:
     """The update that answers the customer."""
-    return {"reply": text, "messages": [{"role": "assistant", "content": text}]}
+    message = {"role": "assistant", "content": text, "status": status, "sources": sources or []}
+    return {"reply": text, "messages": [message]}
 
 
 def saveable(order_id: int | None) -> int | None:
@@ -123,6 +127,8 @@ def classify(state: AgentState, runtime: Runtime[AgentContext]) -> Update:
         result = runtime.context.classify(message)
     except IntentClassifierError as error:
         logger.error("Classifier failed: %s", error.reason)
+        if error.reason in TRY_AGAIN_LATER_REASONS:
+            return say(replies.TRY_AGAIN_LATER, replies.TRY_LATER)
         return {"handoff_reason": "classifier_error"}
 
     # For example "it's 1042 I think": a number, but no request of its own.
@@ -166,10 +172,15 @@ def retrieve_policy(state: AgentState, runtime: Runtime[AgentContext]) -> Update
 @handoff_on_error
 def answer_policy(state: AgentState, runtime: Runtime[AgentContext]) -> Update:
     results = [PolicyResult(**doc) for doc in state["retrieved_docs"]]
-    answer = runtime.context.answer_policy(state["user_message"], results)
+    try:
+        answer = runtime.context.answer_policy(state["user_message"], results)
+    except GroqCallError as error:
+        if error.reason in TRY_AGAIN_LATER_REASONS:
+            return say(replies.TRY_AGAIN_LATER, replies.TRY_LATER)
+        raise
     if answer.problem:
         return {"handoff_reason": answer.problem}
-    return say(replies.policy_reply(answer.text, answer.sources))
+    return say(answer.text, sources=replies.source_list(answer.sources))
 
 
 @handoff_on_error
@@ -222,7 +233,8 @@ def save_refund_request(state: AgentState, runtime: Runtime[AgentContext]) -> Up
         )
     if not is_unfinished_here(request, context):  # another chat was faster
         return say(replies.refund_duplicate(request))
-    return say(replies.refund_sent_for_review(request)) | {"refund_request_id": request.id}
+    text = replies.refund_sent_for_review(request)
+    return say(text, replies.WAITING_FOR_APPROVAL) | {"refund_request_id": request.id}
 
 
 def wait_for_approval(state: AgentState, runtime: Runtime[AgentContext]) -> Update:
@@ -274,4 +286,4 @@ def create_handoff(state: AgentState, runtime: Runtime[AgentContext]) -> Update:
     except Exception as error:
         logger.error("Saving a handoff failed: %s", type(error).__name__)
         return say(replies.HANDOFF_FAILED) | finished
-    return say(replies.handoff_reply(reason)) | finished
+    return say(replies.handoff_reply(reason), replies.NEEDS_PERSON) | finished

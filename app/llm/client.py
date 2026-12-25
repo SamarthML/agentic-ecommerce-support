@@ -14,8 +14,12 @@ TIMEOUT_SECONDS: float = 10.0  # per attempt, not in total
 MAX_RETRIES: int = 2           # so at most 3 attempts per call
 
 
-def make_groq_client(settings: Settings, http_client: httpx.Client | None = None) -> Groq:
-    """Return a Groq client. Tests and evals can pass their own http_client."""
+def make_groq_client(settings: Settings, http_client: httpx.Client) -> Groq:
+    """Return a Groq client.
+
+    http_client has no default, so nobody forgets the shared counter: real calls
+    must pass CallBudget().http_client().
+    """
     return Groq(
         api_key=settings.groq_api_key.get_secret_value(),
         timeout=TIMEOUT_SECONDS,

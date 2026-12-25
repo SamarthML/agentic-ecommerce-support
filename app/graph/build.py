@@ -33,6 +33,8 @@ NODE_FOR_INTENT: dict[str, str] = {
 def after_classify(state: AgentState) -> str:
     if state.get("handoff_reason"):
         return "create_handoff"
+    if state.get("reply"):  # the call limit was reached, and the customer already knows
+        return END
     # An intent without its own path goes to a person.
     return NODE_FOR_INTENT.get(state["intent"], "create_handoff")
 
@@ -70,7 +72,7 @@ def build_graph(checkpointer: BaseCheckpointSaver) -> CompiledStateGraph:
     graph.add_edge(START, "begin_turn")
     graph.add_edge("begin_turn", "classify")
     graph.add_conditional_edges(
-        "classify", after_classify, [*NODE_FOR_INTENT.values(), "create_handoff"]
+        "classify", after_classify, [*NODE_FOR_INTENT.values(), "create_handoff", END]
     )
     graph.add_conditional_edges("order_status", handoff_or_end, ["create_handoff", END])
     graph.add_conditional_edges(
