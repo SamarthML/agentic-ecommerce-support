@@ -698,13 +698,13 @@ Check failures, reported and not fixed:
 
 ---
 
-## Phase 6, Part 2: Evaluation of the full agent (ready, not run yet)
+## Phase 6, Part 2: Evaluation of the full agent (the runner)
 
 ### What we built
 - `evals/cases.jsonl`: 48 cases, 8 per intent, 58 messages. 10 cases have two turns.
 - `evals/run_evals.py`: commands `cases`, `estimate`, `run` and `report`. Only `run` calls Groq.
 - `tests/test_run_evals.py`: the runner with a fake Groq server.
-- **There are no real results yet.** The fake model proves the runner works, not how good the agent is.
+- The fake model proves the runner works, not how good the agent is. The real results are in Part 3.
 
 ### Key concepts
 - **End-to-end evaluation:** the whole graph runs, not only the classifier. A right intent with a wrong order number still fails.
@@ -740,10 +740,44 @@ Check failures, reported and not fixed:
 
 ---
 
+## Phase 6, Part 3: Results of the real run
+
+### What we measured
+- One run with real Groq: **44/48 cases passed (92%), 0 critical failures**, no API errors.
+- Weakest group: **policy questions, 5/8**. Out of scope: 7/8. The other four groups: 8/8.
+- Median response time without rate-limit waiting: 0.42 s with one LLM call, 0.93 s with two. Slowest: 2.22 s.
+- 10 policy replies read by hand: 8 correct, 1 correct but incomplete, 1 wrong but blocked.
+
+### The four misses
+- **PQ2 (search and LLM):** the search found "what the warranty covers" but not "warranty length" (1 year). Without it, the LLM wrote that a seam failing after ten months is not covered, which is wrong. The number check refused the answer, because "10" is in none of the sources.
+- **PQ4 (LLM):** correct, but it did not say that a person can change the address.
+- **PQ8 (grader):** correct, but it said "support team member" and the grader looks for "person".
+- **OO5 (classifier):** an order from another website became `human_request` instead of `out_of_scope`.
+
+### Key concepts
+- **A check can work for a lucky reason.** The number check does not know that the PQ2 answer is wrong. It only saw a number without a source. "No, that is not covered" would have passed.
+- **"Right source found: 8/8" can hide a problem.** It counts a case when at least one accepted source is found. PQ2 needed two sections and got one.
+
+### Design decisions
+- **We chose not to fix the misses.** The 48 cases have been seen, so a better score on them would not prove anything. A fix needs new cases.
+- **PQ8 stays a miss.** Changing the grader after seeing the results would make the score look better without a better agent.
+
+### Known limitations
+- One run of a small synthetic set written for this project. Another run could give a slightly different score.
+- **A wrong policy answer without a number is not blocked.**
+- After a blocked answer, the customer reads "Our shop policies do not cover this question". In PQ2 that was not true.
+
+### Interview questions
+1. **What is the weakest part of your agent?** Policy questions, 5/8. One of the three misses was really wrong, one was incomplete, and one was correct but failed by a strict word check.
+2. **Did your safety check work?** It blocked the one wrong policy answer, but only because the answer contained a number. A next step could be a check that the cited text really supports the answer, tested on new cases.
+3. **Why did you not fix the failures and report a higher score?** The cases are no longer unseen. I would be tuning to the test, so I reported the first result and listed the misses.
+
+---
+
 ## Phase 7: README, Docker and CI
 
 ### What we built
-- `README.md`: evaluation results are marked "pending" until the real run.
+- `README.md`, with the measured evaluation results.
 - `Dockerfile`, `.dockerignore`, `compose.yaml`, and `.github/workflows/tests.yml`.
 - Two settings: `APP_HOST` (default `127.0.0.1`) and `APP_DATA_DIR` (default `data/`).
 
@@ -762,7 +796,7 @@ Check failures, reported and not fixed:
 
 ### Known limitations
 - **No chat message was sent in Docker.** The build, pages, index and user were checked, but not a Groq call from inside the container.
-- **The CI workflow has not run on GitHub yet.** Its test command was run on Windows, in a clean copy without `.env` and without network access. GitHub uses Linux.
+- **CI passes on GitHub (Linux), but only with fakes.** It skips the tests that need Groq or the embedding model, so a green check says nothing about answer quality.
 - The container has its own call counter. Together with the app outside Docker, it could pass 95 calls a day. Groq's own limit would then refuse, and the app handles that.
 - `requirements.txt` also installs pytest in the image.
 

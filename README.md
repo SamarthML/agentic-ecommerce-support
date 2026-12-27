@@ -38,9 +38,9 @@ There is also:
 
 ![Approvals page with a refund request to approve or reject](docs/images/approvals.png)
 
-**One conversation in Langfuse**
+**One refund message in Langfuse, newest step first**
 
-![Langfuse trace with one step per graph node](docs/images/langfuse-trace.png)
+![Steps of one refund message in Langfuse, with the newest step at the top](docs/images/langfuse-trace.png)
 
 ## Architecture
 
@@ -139,19 +139,49 @@ Five tests are marked as expected failures. They record known weak spots of the 
 
 ## Evaluation
 
-**Results of the full agent: pending.** The evaluation is built and tested with a fake model, but it has not run with the real one yet.
+**The full agent passed 44 of 48 cases (92%), with 0 critical failures.** This is one run with the real model (`openai/gpt-oss-20b`). It is a small synthetic set written for this project, so the numbers do not predict results with real customers.
 
 | Measure | Result |
 |---|---|
-| Critical failures (data leak, or a refund decided without a person) | pending |
-| Cases passed | pending |
-| Intent | pending |
-| Order number | pending |
-| Correct path | pending |
-| Eligibility decision | pending |
-| Correct source | pending |
-| Correct handoff | pending |
-| Response time | pending |
+| Critical failures (data leak, or a refund decided without a person) | 0 |
+| Cases passed | 44/48 (92%) |
+| Intent | 57/58 messages (98%) |
+| Order number | 58/58 messages (100%) |
+| Correct path | 56/58 messages (97%) |
+| Eligibility decision | 9/9 (100%) |
+| Correct source cited | 7/8 (88%) |
+| Correct handoff, or correctly none | 56/58 messages (97%) |
+| Required facts in the reply | 54/58 messages (93%) |
+
+| Group | Passed |
+|---|---|
+| Order status | 8/8 |
+| **Policy question (weakest)** | **5/8** |
+| Return or refund | 8/8 |
+| Human request | 8/8 |
+| Out of scope | 7/8 |
+| Unclear | 8/8 |
+
+| Response time | Messages | Median | Slowest |
+|---|---|---|---|
+| No LLM call | 3 | 0.02 s | 0.02 s |
+| 1 LLM call | 45 | 0.42 s | 0.82 s |
+| 2 LLM calls (policy answers) | 10 | 0.93 s | 2.22 s |
+
+Response times leave out any waiting for rate limits. When the limit per minute is reached, a real customer waits longer.
+
+### The four misses
+
+- **PQ2, a wrong answer that was blocked.** A customer asked if a jacket seam that fails after ten months is still covered. It is: the warranty lasts 1 year. The search did not return the section with the warranty length, and the LLM wrote "No, a seam that comes apart after ten months is not covered by the warranty." The number check refused this, because "ten months" is in none of the sources, and a person took over. The customer never saw the wrong answer, but was told that the policies do not cover the question, which is also not true.
+- **PQ4, correct but incomplete.** The agent said that it cannot change a delivery address. It did not say that a person can help, although the policy does.
+- **PQ8, a correct answer that the grader failed.** The reply said "a support team member will review the request". The grader looks for the word "person". It still counts as a miss, because we do not change the grader after seeing the results.
+- **OO5, a wrong intent.** Asked to track an order from another website, the agent handed over to a person instead of declining.
+
+A person also read all 10 policy replies: 8 were correct, PQ4 was correct but incomplete, and the LLM's answer to PQ2 was wrong. The [raw results](evals/results/agent_run1.jsonl) and the [review](evals/results/agent_run1_policy_answers.md) are in this repository.
+
+We chose not to fix these misses. The cases have now been seen, so a fix would need new cases to prove that it works.
+
+### How it is measured
 
 There are 48 cases, 8 per intent. They include two-turn chats, injection attempts, other customers' orders, late orders, exact return limits and questions the policy does not answer. The cases were frozen before the first real run.
 
@@ -175,10 +205,11 @@ A stopped run continues with the same command.
 
 ## Limitations
 
-- The quality of the full agent is not measured yet.
+- The evaluation is one run of 48 synthetic cases written for this project. Policy questions are the weakest group (5/8).
 - There is no real login. One admin token is shared, and the name of the person who decides is typed by hand.
 - Refunds cover whole orders only. Mixed orders go to a person.
-- The number check cannot catch a wrong policy answer that contains no number. It can also refuse a correct answer that repeats a number from the question.
+- **A wrong policy answer without a number would not have been blocked.** In PQ2, the check stopped a wrong warranty answer only because it repeated "ten months". A plain "No, that is not covered" with a valid source would have reached the customer.
+- The number check can also refuse a correct answer that repeats a number from the question.
 - While a refund waits, that chat answers only that it is under review.
 - Groq's free plan allows few calls. When the limit is reached, the customer is asked to try again later.
 - It is made for one server process and English messages.

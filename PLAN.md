@@ -3,7 +3,7 @@
 A LangGraph customer-support agent that routes requests, calls order and policy tools, grounds answers in a knowledge base, and hands off to a human when it should.
 
 **Stack:** Python, LangGraph, Groq, ChromaDB, FastAPI, SQLite, Langfuse
-**Status:** Phases 1 to 5 and the chat page are built. The full agent has answered only 3 real messages (one order status, one policy question, one refund), so answer quality is not measured yet. The evaluation for Phase 6 is ready, but it has not run with real Groq. All data is synthetic, and the README must say so.
+**Status:** Phases 1 to 6 are built, and Docker and CI work. The full agent passed 44 of 48 evaluation cases with real Groq, with 0 critical failures. Policy questions are the weakest group (5/8). Still open: a demo recording and the portfolio card. All data is synthetic, and the README must say so.
 
 ## 1. Scope
 
@@ -111,12 +111,13 @@ Finish and commit each phase before starting the next. Each one ends with someth
 - [x] State and conditional routing, including one clarifying question for `unclear`
 - [x] order_status, policy_question and out_of_scope paths (tested with fakes)
 - [x] Terminal chat: `python -m app.cli chat --customer 1`
-- [ ] **Done when:** those three work from the terminal. **Tested with real Groq so far (through the website, one message each):**
+- [ ] **Done when:** those three work from the terminal. **Tested with real Groq so far (through the website and the evaluation):**
   - [x] order_status and policy_question
-  - [ ] out_of_scope with the full agent, and any path from the terminal itself
-  - [ ] policy answers: quality, and how often a correct answer is refused by the checks (1 answer seen, correct)
+  - [x] out_of_scope with the full agent: 7/8 cases in the evaluation
+  - [ ] any path from the terminal itself
+  - [x] policy answers: 10 reviewed by hand in the evaluation. 8 correct, 1 correct but incomplete, 1 wrong. The checks refused only the wrong one.
   - [ ] real token counts of policy calls (1 call seen: 488 prompt + 82 reply = 570, limit 900)
-  - [ ] whether 250 reply tokens are always enough (1 call seen: 82 used)
+  - [ ] whether 250 reply tokens are always enough (1 call seen: 82 used. In the evaluation, none of the 10 policy calls ended in an error)
 
 ### Phase 4: Refund flow and human handoff
 - [x] return_refund path with eligibility check
@@ -136,19 +137,21 @@ Finish and commit each phase before starting the next. Each one ends with someth
 ### Phase 6: Evaluation
 - [x] 48 test cases: 8 per intent, including prompt-injection attempts and other customers' order IDs. Frozen before the first real run.
 - [x] Runner with grading in code, tested with a fake model: `python -m evals.run_evals run`
-- [ ] Measure intent accuracy, correct tool used, correct source retrieved, correct handoff, latency
-- [ ] Save results and fix the worst failure group
-- [ ] **Done when:** the README shows real measured numbers and known limitations
+- [x] Measure intent accuracy, correct tool used, correct source retrieved, correct handoff, latency
+- [x] Save results: 44/48 passed, 0 critical failures
+- Decision: the four misses are not fixed. The cases have been seen, so a fix would need new cases to prove it.
+- [x] **Done when:** the README shows real measured numbers and known limitations
 
 ### Phase 7: Publish
 - [x] Simple chat page, and a separate approvals page (runs on this computer only)
-- [x] README with diagram. Evaluation results are marked "pending".
-- [ ] Add the three screenshots in `docs/images/`
+- [x] README with diagram and measured evaluation results
+- [x] Add the three screenshots in `docs/images/`
 - [x] Dockerfile, compose file and GitHub Actions workflow
 - [x] Build and run the Docker image. Checked: health, chat page with customers, 22 policy chunks, non-root user, no `.env` in the image. No chat message was sent.
-- [ ] See the workflow pass on GitHub
+- [x] See the workflow pass on GitHub
 - [ ] Short demo recording
-- [ ] Check that no API keys are in git history, then push
+- [x] Check that no API keys are in git history (all 22 commits before the results commit, and all files)
+- [ ] Push the evaluation results
 - [ ] Update the portfolio card: status, repo link, measured results only
 
 ## 5. Before starting
